@@ -55,6 +55,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     REFERENCE_MIME_EXT, MuseAuthError, MuseEngine, MuseGenerationError,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable
+from engine_proto import ProtoEngine
 import shutil
 from store import (
     EPHEMERAL_AUTH_COOKIES,
@@ -146,7 +147,7 @@ app.add_middleware(CORSMiddleware,
                    max_age=600)
 
 store = Store(CFG)
-engine = MuseEngine(CFG)
+engine = ProtoEngine(CFG)
 engine.proxy_resolver = lambda aid: (store.get_account(aid) or {}).get("proxy")
 
 

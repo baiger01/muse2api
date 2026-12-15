@@ -1,0 +1,376 @@
+"""Protocol engine: drop-in replacement for the Chromium/CDP MuseEngine.
+
+It talks to muse.ai's noise gateway directly (see proto_client.py), so it needs
+no browser at all.  Everything app.py uses on the engine object is kept with the
+same signature / return shape.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from urllib.parse import quote
+
+import requests
+
+from engine import (MuseAuthError, MuseEngine, MuseGenerationError, MuseProxyError,
+                    MuseServiceBusyError, MuseSessionUnavailable)
+from proxy import request_proxy_context
+from proto_client import CAPS, GatewaySession
+
+log = logging.getLogger("muse2api.proto")
+
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
+
+_MIME_EXT = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
+    "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov",
+    "audio/mpeg": ".mp3", "audio/wav": ".wav", "text/plain": ".txt",
+    "application/octet-stream": ".bin",
+}
+
+
+def _cookie_header(cookies: dict) -> str:
+    from store import EPHEMERAL_AUTH_COOKIES
+    return "; ".join(f"{k}={v}" for k, v in (cookies or {}).items()
+                     if v and k not in EPHEMERAL_AUTH_COOKIES)
+
+
+class ProtoEngine(MuseEngine):
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.proc = None
+        self._sess_lock = threading.Lock()
+        self._sessions: dict[str, GatewaySession] = {}
+
+    # ------------------------------------------------------------------ no-op browser surface
+    def start(self):
+        pass
+
+    def stop(self):
+        with self._sess_lock:
+            for s in list(self._sessions.values()):
+                s.close()
+            self._sessions.clear()
+
+    def ensure_page(self, cookies, expires=None, account_id=None):
+        pass
+
+    def refresh(self, cookies, expires=None, account_id=None):
+        pass
+
+    def close_current_page(self):
+        pass
+
+    def reset_thread(self, for_chat=False):
+        pass
+
+    def read_cookies(self):
+        # protocol client never rotates browser cookies; _sync_cookies() gets an
+        # empty answer and simply skips the merge.
+        return {}
+
+    def quota(self, cookies, expires=None, account_id=None):
+        # Quota UI scraping is browser-only.  The admin panel tolerates found=False.
+        return {"found": False, "note": "protocol engine: quota query not implemented"}
+
+    # ------------------------------------------------------------------ gateway plumbing
+    def _account_proxy(self, account_id):
+        proxy = getattr(self._ensure_local(), "proxy_snapshot", None)
+        if proxy is None and account_id and self.proxy_resolver:
+            try:
+                proxy = self.proxy_resolver(account_id)
+            except Exception:
+                proxy = None
+        return proxy
+
+    def _session_headers(self, cookies: dict) -> dict:
+        return {"User-Agent": _UA, "Origin": "https://muse.ai", "Referer": "https://muse.ai/",
+                "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors",
+                "Sec-Fetch-Dest": "empty", "Accept-Language": "zh-CN",
+                "Cookie": _cookie_header(cookies)}
+
+    def _open_session(self, cookies: dict, account_id: str | None, timeout: float = 25.0) -> GatewaySession:
+        proxy = self._account_proxy(account_id)
+        hdrs = self._session_headers(cookies)
+        with request_proxy_context(proxy) as po:
+            try:
+                r = requests.get("https://muse.ai/api/session", headers=hdrs, timeout=15,
+                                 allow_redirects=False, **po)
+            except requests.RequestException as exc:
+                if proxy:
+                    raise MuseProxyError(f"账号代理请求失败 ({type(exc).__name__})") from None
+                raise MuseGenerationError(f"/api/session 网络请求失败 ({type(exc).__name__})") from None
+            if r.status_code == 401:
+                raise MuseAuthError("会话认证失败 (/api/session HTTP 401)，请在官网确认登录后重新导入 cookie")
+            if r.status_code != 200:
+                raise MuseGenerationError(f"/api/session HTTP {r.status_code}")
+            try:
+                sj = r.json()
+            except ValueError:
+                raise MuseGenerationError("/api/session 返回非 JSON") from None
+            vm_id = sj.get("vm_id")
+            endpoint = sj.get("endpoint_url") or ""
+            if not vm_id:
+                raise MuseSessionUnavailable("muse 会话未分配工作区 (no vm_id)")
+            if str(sj.get("vm_state") or "").upper() == "DISABLED":
+                raise MuseGenerationError("muse 工作区已被禁用 (vm_state=DISABLED)")
+            # The gateway only accepts a websocket once the workspace VM has been
+            # woken; without this the upgrade is rejected with HTTP 502.
+            try:
+                requests.post("https://muse.ai/api/hatch/vm/wake", headers=hdrs,
+                              json={"vm_id": vm_id, "retry_count": 0,
+                                    "connect_attempt_id": str(uuid.uuid4())}, timeout=8,
+                              allow_redirects=False, **po)
+            except Exception:
+                pass
+            try:
+                t = requests.post("https://muse.ai/api/hatch/token",
+                                  headers={**hdrs, "Content-Type": "application/json"},
+                                  json={"vmAddress": endpoint, "vmName": vm_id, "force_refresh": True},
+                                  timeout=15, allow_redirects=False, **po)
+            except requests.RequestException as exc:
+                if proxy:
+                    raise MuseProxyError(f"账号代理请求失败 ({type(exc).__name__})") from None
+                raise MuseGenerationError(f"/api/hatch/token 网络请求失败 ({type(exc).__name__})") from None
+            if t.status_code != 200:
+                raise MuseGenerationError(f"/api/hatch/token HTTP {t.status_code}")
+            try:
+                tj = t.json()
+            except ValueError:
+                raise MuseGenerationError("/api/hatch/token 返回非 JSON") from None
+            auth = tj.get("token")
+            notary = tj.get("notary_token")
+            if not auth or not notary:
+                raise MuseGenerationError("muse gateway token 缺失 (token/notary_token)")
+
+        url = ("wss://hatch.metaaivm.com/v1/noise?vm_id=" + quote(str(vm_id), safe="")
+               + "&auth_token=" + quote(str(auth), safe="")
+               + "&notary_token=" + quote(str(notary), safe="")
+               + "&app_id=hatch-web&app_version=2&request_id=" + str(uuid.uuid4()))
+        try:
+            return GatewaySession(url, timeout=timeout)
+        except Exception as exc:
+            log.warning("gateway 连接失败 (%s)，尝试唤醒 VM 后重试", type(exc).__name__)
+            try:
+                with request_proxy_context(proxy) as po:
+                    requests.post("https://muse.ai/api/hatch/vm/wake", headers=hdrs,
+                                  json={"vm_id": vm_id, "retry_count": 0,
+                                        "connect_attempt_id": str(uuid.uuid4())}, timeout=8, **po)
+            except Exception:
+                pass
+            try:
+                return GatewaySession(url, timeout=timeout)
+            except Exception as exc2:
+                raise MuseGenerationError(f"gateway 连接失败: {type(exc2).__name__}: {exc2}") from None
+
+    # ------------------------------------------------------------------ chat streaming
+    def chat_stream(self, cookies: dict, prompt: str, expires: dict | None = None,
+                    timeout: int | None = None, account_id: str | None = None,
+                    stop_event=None, reference_images: list[str] | None = None):
+        timeout = int(timeout or getattr(self.cfg, "chat_timeout", 300))
+        if reference_images:
+            raise MuseGenerationError("协议引擎暂不支持参考图片输入")
+        sess = self._open_session(cookies, account_id)
+        try:
+            yield from self._stream_turn(sess, prompt, timeout, stop_event)
+        finally:
+            sess.close()
+
+    def _start_turn(self, sess: GatewaySession, prompt: str):
+        """subscribe + register node + chat/stream; returns (sub_sid, chat_sid)."""
+        sub_sid = sess.request("POST", "/chat/subscribe", {
+            "after_stream_seq": 0, "after_chat_event_seq": 0, "capabilities": CAPS})
+        node_id = str(uuid.uuid4())
+        sess.request("POST", "/api/nodes/register", {
+            "node_id": node_id, "display_name": "Chrome (Windows)", "platform": "windows",
+            "commands_v2": {"ping": {"description": "Connection liveness check"}}})
+        chat_sid = sess.request("POST", "/chat/stream", {
+            "message": prompt, "node_id": node_id, "capabilities": CAPS,
+            "timezone": "Asia/Shanghai", "metadata": {"thread_is_dictation_used": False}})
+        return sub_sid, chat_sid
+
+    @staticmethod
+    def _iter_events(sess: GatewaySession, sub_sid: int, deadline: float):
+        """Yield decoded NDJSON event dicts from the subscribe stream until deadline."""
+        pos = 0
+        buf = ""
+        while time.monotonic() < deadline:
+            sess.poll(timeout=0.5)
+            sb = sess.bodies.get(sub_sid)
+            if not sb:
+                continue
+            new = sb.text[pos:]
+            pos = len(sb.text)
+            if not new:
+                continue
+            buf += new
+            lines = buf.split("\n")
+            buf = lines[-1]
+            for ln in lines[:-1]:
+                if not ln.strip():
+                    continue
+                try:
+                    ev = json.loads(ln)
+                except ValueError:
+                    continue
+                if ev.get("type") == "event":
+                    yield ev
+
+    def _stream_turn(self, sess: GatewaySession, prompt: str, timeout: int, stop_event=None):
+        sub_sid, chat_sid = self._start_turn(sess, prompt)
+        deadline = time.monotonic() + timeout
+        session_id = None
+        target_mid = None
+        for ev in self._iter_events(sess, sub_sid, deadline):
+            if stop_event is not None and stop_event.is_set():
+                return
+            if chat_sid in sess.resets:
+                raise MuseGenerationError("chat/stream 被上游重置")
+            if session_id is None:
+                cb = sess.bodies.get(chat_sid)
+                if cb and cb.text:
+                    try:
+                        j = json.loads(cb.text.strip().split("\n")[0])
+                        session_id = j.get("session_id")
+                        if j.get("ok") is False:
+                            raise MuseGenerationError(f"chat/stream 失败: {j}")
+                    except ValueError:
+                        pass
+            name = ev.get("event")
+            p = ev.get("payload") or {}
+            if name == "delta.message_start":
+                if p.get("message_id"):
+                    target_mid = p.get("message_id")
+            elif name == "delta.text_append":
+                if target_mid is not None and p.get("message_id") != target_mid:
+                    continue
+                if session_id is not None and p.get("session_id") not in (None, session_id):
+                    continue
+                target_mid = p.get("message_id")
+                txt = p.get("text") or ""
+                if txt:
+                    yield txt
+            elif name == "delta.message_done" and target_mid and p.get("message_id") == target_mid:
+                return
+        if stop_event is None or not stop_event.is_set():
+            raise MuseGenerationError("chat 流超时，未收到完整回复")
+
+    # ------------------------------------------------------------------ media generation
+    def generate(self, cookies: dict, prompt: str, expect: str = "image",
+                 timeout: int = 240, expires: dict | None = None, account_id: str | None = None,
+                 on_progress=None, reference_image: str | None = None,
+                 reference_images: list[str] | None = None, stop_event=None) -> dict:
+        timeout = int(timeout or 240)
+        if reference_image or reference_images:
+            raise MuseGenerationError("协议引擎暂不支持参考图片输入")
+        sess = self._open_session(cookies, account_id)
+        try:
+            return self._generate_impl(sess, prompt, expect, timeout, on_progress, stop_event)
+        finally:
+            sess.close()
+
+    def _download_over_tunnel(self, sess: GatewaySession, url: str, deadline: float) -> tuple[bytes, str]:
+        """variants.original -> /media/raw/<path> URLs are fetched via /fs/raw/<path>."""
+        path = url.split("://", 1)[-1]
+        slash = path.find("/")
+        path = path[slash:] if slash >= 0 else "/"
+        if path.startswith("/media/raw/"):
+            path = "/fs/raw/" + path[len("/media/raw/"):]
+        elif not path.startswith("/fs/"):
+            path = "/fs/raw/" + path.lstrip("/")
+        sid = sess.request("GET", path)
+        while time.monotonic() < deadline:
+            sess.poll(timeout=0.5)
+            if sid in sess.resets:
+                raise MuseGenerationError(f"下载被重置: {sess.resets[sid]}")
+            st = sess.bodies.get(sid)
+            if st and st.done:
+                return bytes(st.out), ""
+        raise MuseGenerationError("下载生成结果超时")
+
+    def _generate_impl(self, sess: GatewaySession, prompt: str, expect: str, timeout: int,
+                       on_progress=None, stop_event=None) -> dict:
+        sub_sid, chat_sid = self._start_turn(sess, prompt)
+        deadline = time.monotonic() + timeout
+        session_id = None
+        target_mid = None
+        in_turn = False
+        found: list[dict] = []
+        for ev in self._iter_events(sess, sub_sid, deadline):
+            if stop_event is not None and stop_event.is_set():
+                raise MuseGenerationError("生成被取消")
+            if chat_sid in sess.resets:
+                raise MuseGenerationError("chat/stream 被上游重置")
+            if session_id is None:
+                cb = sess.bodies.get(chat_sid)
+                if cb and cb.text:
+                    try:
+                        j = json.loads(cb.text.strip().split("\n")[0])
+                        session_id = j.get("session_id")
+                    except ValueError:
+                        pass
+            name = ev.get("event")
+            p = ev.get("payload") or {}
+            if name == "delta.message_start":
+                if p.get("message_id"):
+                    target_mid = p.get("message_id")
+                    in_turn = True
+            elif name == "delta.presentation":
+                # History replay emits old presentations before our turn starts;
+                # accept only those inside message_start .. message_done.
+                if not in_turn:
+                    continue
+                data = p.get("data") or {}
+                for kind_key, media_kind in (("videos", "video"), ("images", "image")):
+                    for item in (data.get(kind_key) or []):
+                        variants = item.get("variants") or {}
+                        url = variants.get("original") or variants.get("preview")
+                        if url:
+                            found.append({"kind": media_kind, "url": url, "mime": item.get("mime") or "",
+                                          "local_path": item.get("path") or "", "label": item.get("label")})
+                if found:
+                    try:
+                        if on_progress:
+                            on_progress(50)
+                    except Exception:
+                        pass
+            elif name == "delta.message_done":
+                if target_mid and p.get("message_id") == target_mid:
+                    break
+
+        matches = [f for f in found if f["kind"] == expect] or []
+        if not matches and expect == "image":
+            matches = found + matches
+        if not matches:
+            raise MuseGenerationError(f"未拿到生成结果 (expect={expect}, found={len(found)})")
+        pick = matches[-1]
+        try:
+            if on_progress:
+                on_progress(70)
+        except Exception:
+            pass
+        data, _ = self._download_over_tunnel(sess, pick["url"], time.monotonic() + 120)
+        mime = pick.get("mime") or ""
+        ext = _MIME_EXT.get(mime) or os.path.splitext(pick["url"].split("?")[0])[1].lower() or ".bin"
+        if not ext.startswith("."):
+            ext = "." + ext
+        kind = "video" if ext in (".mp4", ".webm", ".mov") else "image"
+        if expect == "video" and kind != "video":
+            raise MuseGenerationError(f"期望生成视频，但拿到的是图片 ({ext})")
+        name = f"{uuid.uuid4().hex}{ext}"
+        dst = os.path.join(self.cfg.media_dir, name)
+        os.makedirs(self.cfg.media_dir, exist_ok=True)
+        with open(dst, "wb") as f:
+            f.write(data)
+        try:
+            if on_progress:
+                on_progress(95)
+        except Exception:
+            pass
+        return {"path": dst, "filename": name, "size": len(data), "ext": ext, "mime": mime,
+                "kind": kind, "via": "proto", "attachment": None, "w": None, "h": None}
