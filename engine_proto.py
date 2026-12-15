@@ -6,6 +6,7 @@ same signature / return shape.
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -38,6 +39,30 @@ def _cookie_header(cookies: dict) -> str:
     from store import EPHEMERAL_AUTH_COOKIES
     return "; ".join(f"{k}={v}" for k, v in (cookies or {}).items()
                      if v and k not in EPHEMERAL_AUTH_COOKIES)
+
+
+_EXT_BY_MIME = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+
+
+def _items_from_reference_images(refs) -> list[dict]:
+    """Convert data URLs (data:<mime>;base64,<b64>) into muse chat items.
+
+    The web client sends them as /chat/stream body["items"]:
+      {"type": "image", "mime_type": ..., "data_base64": ..., "filename": ...}
+    """
+    items = []
+    for i, ref in enumerate(refs or []):
+        if not isinstance(ref, str) or not ref.startswith("data:"):
+            raise MuseGenerationError("协议引擎只接受 data URL 形式的参考图")
+        header, _, payload = ref.partition(",")
+        meta = header[5:]
+        mime = meta.split(";")[0] or "image/png"
+        if ";base64" not in meta:
+            raise MuseGenerationError("参考图 data URL 必须是 base64 编码")
+        ext = _EXT_BY_MIME.get(mime, "bin")
+        items.append({"type": "image", "mime_type": mime,
+                      "data_base64": payload, "filename": f"image.{ext}"})
+    return items
 
 
 class ProtoEngine(MuseEngine):
@@ -173,15 +198,14 @@ class ProtoEngine(MuseEngine):
                     timeout: int | None = None, account_id: str | None = None,
                     stop_event=None, reference_images: list[str] | None = None):
         timeout = int(timeout or getattr(self.cfg, "chat_timeout", 300))
-        if reference_images:
-            raise MuseGenerationError("协议引擎暂不支持参考图片输入")
+        items = _items_from_reference_images(reference_images) if reference_images else None
         sess = self._open_session(cookies, account_id)
         try:
-            yield from self._stream_turn(sess, prompt, timeout, stop_event)
+            yield from self._stream_turn(sess, prompt, timeout, stop_event, items)
         finally:
             sess.close()
 
-    def _start_turn(self, sess: GatewaySession, prompt: str):
+    def _start_turn(self, sess: GatewaySession, prompt: str, items: list[dict] | None = None):
         """subscribe + register node + chat/stream; returns (sub_sid, chat_sid)."""
         sub_sid = sess.request("POST", "/chat/subscribe", {
             "after_stream_seq": 0, "after_chat_event_seq": 0, "capabilities": CAPS})
@@ -189,9 +213,17 @@ class ProtoEngine(MuseEngine):
         sess.request("POST", "/api/nodes/register", {
             "node_id": node_id, "display_name": "Chrome (Windows)", "platform": "windows",
             "commands_v2": {"ping": {"description": "Connection liveness check"}}})
-        chat_sid = sess.request("POST", "/chat/stream", {
-            "message": prompt, "node_id": node_id, "capabilities": CAPS,
-            "timezone": "Asia/Shanghai", "metadata": {"thread_is_dictation_used": False}})
+        if items:
+            # With attachments the text must be a {"type": "text"} item too;
+            # the plain "message" field is ignored when items are present.
+            all_items = ([{"type": "text", "text": prompt}] if prompt else []) + list(items)
+            body = {"items": all_items, "node_id": node_id, "capabilities": CAPS,
+                    "model": "auto/auto", "timezone": "Asia/Shanghai",
+                    "metadata": {"thread_is_dictation_used": False}}
+        else:
+            body = {"message": prompt, "node_id": node_id, "capabilities": CAPS,
+                    "timezone": "Asia/Shanghai", "metadata": {"thread_is_dictation_used": False}}
+        chat_sid = sess.request("POST", "/chat/stream", body)
         return sub_sid, chat_sid
 
     @staticmethod
@@ -221,8 +253,9 @@ class ProtoEngine(MuseEngine):
                 if ev.get("type") == "event":
                     yield ev
 
-    def _stream_turn(self, sess: GatewaySession, prompt: str, timeout: int, stop_event=None):
-        sub_sid, chat_sid = self._start_turn(sess, prompt)
+    def _stream_turn(self, sess: GatewaySession, prompt: str, timeout: int, stop_event=None,
+                     items=None):
+        sub_sid, chat_sid = self._start_turn(sess, prompt, items)
         deadline = time.monotonic() + timeout
         session_id = None
         target_mid = None
@@ -266,11 +299,13 @@ class ProtoEngine(MuseEngine):
                  on_progress=None, reference_image: str | None = None,
                  reference_images: list[str] | None = None, stop_event=None) -> dict:
         timeout = int(timeout or 240)
-        if reference_image or reference_images:
-            raise MuseGenerationError("协议引擎暂不支持参考图片输入")
+        refs = list(reference_images or [])
+        if reference_image and reference_image not in refs:
+            refs.insert(0, reference_image)
+        items = _items_from_reference_images(refs) if refs else None
         sess = self._open_session(cookies, account_id)
         try:
-            return self._generate_impl(sess, prompt, expect, timeout, on_progress, stop_event)
+            return self._generate_impl(sess, prompt, expect, timeout, on_progress, stop_event, items)
         finally:
             sess.close()
 
@@ -294,8 +329,8 @@ class ProtoEngine(MuseEngine):
         raise MuseGenerationError("下载生成结果超时")
 
     def _generate_impl(self, sess: GatewaySession, prompt: str, expect: str, timeout: int,
-                       on_progress=None, stop_event=None) -> dict:
-        sub_sid, chat_sid = self._start_turn(sess, prompt)
+                       on_progress=None, stop_event=None, items=None) -> dict:
+        sub_sid, chat_sid = self._start_turn(sess, prompt, items)
         deadline = time.monotonic() + timeout
         session_id = None
         target_mid = None
