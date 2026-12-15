@@ -2952,85 +2952,103 @@ def _encrypt_muse_password(password: str, pe: dict) -> str:
     return f"#PWD_BROWSER:5:{ts}:" + base64.b64encode(bytes(buf)).decode()
 
 
+class _LoginRetry(Exception):
+    """Transient 2FA/password step failure; retry the whole native login flow."""
+
+
 def _muse_password_login(email: str, password: str, totp_secret: str):
-    """Pure-HTTP Muse login: restart -> send-otp (contact) -> confirm-password(encrypted) -> two-factor(TOTP)."""
+    """Pure-HTTP Muse login: restart -> send-otp (contact) -> confirm-password(encrypted) -> two-factor(TOTP).
+
+    A TOTP code is rejected when it is replayed inside the same 30s window (e.g. two logins in a
+    row, or a code generated right before the window rolls over).  Muse also rejects re-posting
+    confirm-password after two-factor failed (``HTTP 400 Enter your password.``), so a retry must
+    restart the whole flow from a fresh session and wait for the next TOTP window.
+    """
     import requests
-    sess = requests.Session()
-    h = _otp_headers(fp=random_browser_headers())
-    r = sess.post("https://muse.ai/api/auth/native/restart", headers=h, data="{}", timeout=15, allow_redirects=False)
-    if r.status_code not in (200, 201):
-        raise RuntimeError(f"restart HTTP {r.status_code}")
-    try:
-        sj = r.json() or {}
-    except ValueError:
-        sj = {}
-    csrf = sj.get("csrf_token")
-    pe = sj.get("password_encryption")
-    if not csrf:
-        raise RuntimeError("restart 未返回 csrf_token")
-    hdr = {**h, "X-Hatch-CSRF-Token": csrf}
-    r = sess.post("https://muse.ai/api/auth/native/send-otp", headers=hdr,
-                  json={"contact_point": email, "region": "CN"}, timeout=15, allow_redirects=False)
-    if r.status_code not in (200, 201):
-        raise RuntimeError(f"send-otp HTTP {r.status_code}: {r.text[:120]}")
-    try:
-        so = r.json() or {}
-    except ValueError:
-        so = {}
-    if not so.get("password_login_available"):
-        raise RuntimeError("该账号未设置密码，无法走 密码+2FA 登录")
-    if not pe:
-        raise RuntimeError("未获得 password_encryption 公钥")
-
-    body = {}
-    ok = False
+    last_err: Exception | None = None
     for attempt in range(2):
-        # TOTP codes are rejected when replayed within the same 30s window
         if attempt:
-            time.sleep(30 - (time.time() % 30) + 1)
-        enc = _encrypt_muse_password(password, pe)  # fresh timestamp per attempt
-        r = sess.post("https://muse.ai/api/auth/native/confirm-password", headers=hdr,
-                      json={"password": enc, "supports_muse_link_transparency": True},
-                      timeout=20, allow_redirects=False)
+            # land at least ~2s into the next 30s TOTP window
+            time.sleep(30 - (time.time() % 30) + 2)
+        sess = requests.Session()
+        h = _otp_headers(fp=random_browser_headers())
         try:
-            body = r.json() or {}
-        except ValueError:
-            body = {}
-        state = body.get("registration_state") or body.get("flow_state")
-        if r.status_code in (200, 201) and state != "two_factor_required":
-            ok = True
-            break
-        if r.status_code not in (200, 201):
-            if r.status_code == 400 and attempt == 0:
-                continue
-            raise RuntimeError(f"confirm-password HTTP {r.status_code}: {r.text[:120]}")
-        methods = body.get("two_factor_methods") or []
-        tm = next((m for m in methods if m.get("method_type") == "TOTP"), None)
-        if not tm:
-            raise RuntimeError("2FA 方式里没有 TOTP（%s）" % [m.get("method_type") for m in methods])
-        code = _totp_code(totp_secret)
-        r2 = sess.post("https://muse.ai/api/auth/native/two-factor", headers=hdr,
-                       json={"method_id": tm.get("method_id"), "code": code, "remember_device": True},
-                       timeout=20, allow_redirects=False)
-        if r2.status_code in (200, 201):
-            ok = True
-            break
-        if r2.status_code == 400 and attempt == 0:
-            continue
-        raise RuntimeError(f"two-factor HTTP {r2.status_code}: {r2.text[:120]}")
-    if not ok:
-        raise RuntimeError("登录未完成")
+            r = sess.post("https://muse.ai/api/auth/native/restart", headers=h, data="{}",
+                          timeout=15, allow_redirects=False)
+            if r.status_code not in (200, 201):
+                raise RuntimeError(f"restart HTTP {r.status_code}")
+            try:
+                sj = r.json() or {}
+            except ValueError:
+                sj = {}
+            csrf = sj.get("csrf_token")
+            pe = sj.get("password_encryption")
+            if not csrf:
+                raise RuntimeError("restart 未返回 csrf_token")
+            hdr = {**h, "X-Hatch-CSRF-Token": csrf}
+            r = sess.post("https://muse.ai/api/auth/native/send-otp", headers=hdr,
+                          json={"contact_point": email, "region": "CN"}, timeout=15,
+                          allow_redirects=False)
+            if r.status_code not in (200, 201):
+                raise RuntimeError(f"send-otp HTTP {r.status_code}: {r.text[:120]}")
+            try:
+                so = r.json() or {}
+            except ValueError:
+                so = {}
+            if not so.get("password_login_available"):
+                raise RuntimeError("该账号未设置密码，无法走 密码+2FA 登录")
+            if not pe:
+                raise RuntimeError("未获得 password_encryption 公钥")
 
-    try:
-        sess.post("https://muse.ai/api/auth/save-account", headers=hdr, json={}, timeout=10,
-                  allow_redirects=False)
-    except Exception:
-        pass
-    cookies = {c.name: c.value for c in sess.cookies if c.value}
-    expires = {c.name: int(c.expires) for c in sess.cookies if c.value and c.expires}
-    if not cookies.get("hatch_sess"):
-        raise RuntimeError("登录未返回 hatch_sess")
-    return cookies, expires
+            enc = _encrypt_muse_password(password, pe)
+            r = sess.post("https://muse.ai/api/auth/native/confirm-password", headers=hdr,
+                          json={"password": enc, "supports_muse_link_transparency": True},
+                          timeout=20, allow_redirects=False)
+            try:
+                body = r.json() or {}
+            except ValueError:
+                body = {}
+            state = body.get("registration_state") or body.get("flow_state")
+            if r.status_code not in (200, 201):
+                msg = f"confirm-password HTTP {r.status_code}: {r.text[:120]}"
+                if r.status_code == 400:
+                    raise _LoginRetry(msg)
+                raise RuntimeError(msg)
+            if state == "two_factor_required":
+                methods = body.get("two_factor_methods") or []
+                tm = next((m for m in methods if m.get("method_type") == "TOTP"), None)
+                if not tm:
+                    raise RuntimeError("2FA 方式里没有 TOTP（%s）" % [m.get("method_type") for m in methods])
+                # do not generate a code in the last seconds of a TOTP window
+                rem = 30 - (time.time() % 30)
+                if rem < 5:
+                    time.sleep(rem + 1)
+                code = _totp_code(totp_secret)
+                r2 = sess.post("https://muse.ai/api/auth/native/two-factor", headers=hdr,
+                               json={"method_id": tm.get("method_id"), "code": code, "remember_device": True},
+                               timeout=20, allow_redirects=False)
+                if r2.status_code not in (200, 201):
+                    msg = f"two-factor HTTP {r2.status_code}: {r2.text[:140]}"
+                    if r2.status_code == 400:
+                        raise _LoginRetry(msg)
+                    raise RuntimeError(msg)
+
+            try:
+                sess.post("https://muse.ai/api/auth/save-account", headers=hdr, json={}, timeout=10,
+                          allow_redirects=False)
+            except Exception:
+                pass
+            cookies = {c.name: c.value for c in sess.cookies if c.value}
+            expires = {c.name: int(c.expires) for c in sess.cookies if c.value and c.expires}
+            if not cookies.get("hatch_sess"):
+                raise RuntimeError("登录未返回 hatch_sess")
+            return cookies, expires
+        except _LoginRetry as exc:
+            last_err = exc
+            if attempt == 0:
+                continue
+            raise RuntimeError(str(exc)) from None
+    raise last_err or RuntimeError("登录未完成")
 
 
 @app.post("/admin/accounts/{aid}/invite/redeem")
