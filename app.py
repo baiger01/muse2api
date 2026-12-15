@@ -732,6 +732,10 @@ class OtpVerifyRequest(BaseModel):
     date_of_birth: str | None = None
 
 
+class CardImportRequest(BaseModel):
+    cards: str
+
+
 
 
 # ------------------------- 提示词构造 -------------------------
@@ -2652,6 +2656,152 @@ def otp_verify(req: OtpVerifyRequest, _=Depends(auth)):
     return {"ok": True, "account": store.public_account(acc),
             "cookie_count": len(cookies),
             "warning": "；".join(warnings)}
+
+
+# ------------------------- 卡密登录（邮箱----密码----2FA密钥，批量） -------------------------
+def _totp_code(secret: str, digits: int = 6, step: int = 30) -> str:
+    import base64 as _b64, hashlib as _h, hmac as _hmac, struct as _st
+    raw = "".join(secret.split()).upper().replace(" ", "")
+    pad = "=" * ((8 - len(raw) % 8) % 8)
+    key = _b64.b32decode(raw + pad)
+    h = _hmac.new(key, _st.pack(">Q", int(time.time()) // step), _h.sha1).digest()
+    o = h[-1] & 0xF
+    return f"{(int.from_bytes(h[o:o + 4], 'big') & 0x7FFFFFFF) % (10 ** digits):0{digits}d}"
+
+
+def _encrypt_muse_password(password: str, pe: dict) -> str:
+    """Replicate the web client's #PWD_BROWSER:5 payload (AES-GCM key sealed with crypto_box_seal)."""
+    import os as _os
+    from nacl.public import SealedBox, PublicKey
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    ts = int(time.time())
+    pk = str(pe.get("public_key") or "")
+    if len(pk) == 64 and all(c in "0123456789abcdefABCDEF" for c in pk):
+        raw = bytes.fromhex(pk)
+    else:
+        raw = base64.b64decode(pk)
+    aes_key = _os.urandom(32)
+    ct = AESGCM(aes_key).encrypt(bytes(12), password.encode(), str(ts).encode())
+    tag, data = ct[-16:], ct[:-16]
+    sealed = SealedBox(PublicKey(raw)).encrypt(aes_key)
+    buf = bytearray(4 + len(sealed) + len(tag) + len(data))
+    buf[0], buf[1] = 1, int(pe.get("key_id") or 0)
+    buf[2] = len(sealed) & 0xFF
+    buf[3] = (len(sealed) >> 8) & 0xFF
+    buf[4:4 + len(sealed)] = sealed
+    buf[4 + len(sealed):4 + len(sealed) + 16] = tag
+    buf[4 + len(sealed) + 16:] = data
+    return f"#PWD_BROWSER:5:{ts}:" + base64.b64encode(bytes(buf)).decode()
+
+
+def _muse_password_login(email: str, password: str, totp_secret: str):
+    """Pure-HTTP Muse login: restart -> send-otp (contact) -> confirm-password(encrypted) -> two-factor(TOTP)."""
+    import requests
+    sess = requests.Session()
+    h = _otp_headers()
+    r = sess.post("https://muse.ai/api/auth/native/restart", headers=h, data="{}", timeout=15, allow_redirects=False)
+    if r.status_code not in (200, 201):
+        raise RuntimeError(f"restart HTTP {r.status_code}")
+    try:
+        sj = r.json() or {}
+    except ValueError:
+        sj = {}
+    csrf = sj.get("csrf_token")
+    pe = sj.get("password_encryption")
+    if not csrf:
+        raise RuntimeError("restart 未返回 csrf_token")
+    hdr = {**h, "X-Hatch-CSRF-Token": csrf}
+    r = sess.post("https://muse.ai/api/auth/native/send-otp", headers=hdr,
+                  json={"contact_point": email, "region": "CN"}, timeout=15, allow_redirects=False)
+    if r.status_code not in (200, 201):
+        raise RuntimeError(f"send-otp HTTP {r.status_code}: {r.text[:120]}")
+    try:
+        so = r.json() or {}
+    except ValueError:
+        so = {}
+    if not so.get("password_login_available"):
+        raise RuntimeError("该账号未设置密码，无法走 密码+2FA 登录")
+    if not pe:
+        raise RuntimeError("未获得 password_encryption 公钥")
+
+    body = {}
+    ok = False
+    for attempt in range(2):
+        # TOTP codes are rejected when replayed within the same 30s window
+        if attempt:
+            time.sleep(30 - (time.time() % 30) + 1)
+        enc = _encrypt_muse_password(password, pe)  # fresh timestamp per attempt
+        r = sess.post("https://muse.ai/api/auth/native/confirm-password", headers=hdr,
+                      json={"password": enc, "supports_muse_link_transparency": True},
+                      timeout=20, allow_redirects=False)
+        try:
+            body = r.json() or {}
+        except ValueError:
+            body = {}
+        state = body.get("registration_state") or body.get("flow_state")
+        if r.status_code in (200, 201) and state != "two_factor_required":
+            ok = True
+            break
+        if r.status_code not in (200, 201):
+            if r.status_code == 400 and attempt == 0:
+                continue
+            raise RuntimeError(f"confirm-password HTTP {r.status_code}: {r.text[:120]}")
+        methods = body.get("two_factor_methods") or []
+        tm = next((m for m in methods if m.get("method_type") == "TOTP"), None)
+        if not tm:
+            raise RuntimeError("2FA 方式里没有 TOTP（%s）" % [m.get("method_type") for m in methods])
+        code = _totp_code(totp_secret)
+        r2 = sess.post("https://muse.ai/api/auth/native/two-factor", headers=hdr,
+                       json={"method_id": tm.get("method_id"), "code": code, "remember_device": True},
+                       timeout=20, allow_redirects=False)
+        if r2.status_code in (200, 201):
+            ok = True
+            break
+        if r2.status_code == 400 and attempt == 0:
+            continue
+        raise RuntimeError(f"two-factor HTTP {r2.status_code}: {r2.text[:120]}")
+    if not ok:
+        raise RuntimeError("登录未完成")
+
+    try:
+        sess.post("https://muse.ai/api/auth/save-account", headers=hdr, json={}, timeout=10,
+                  allow_redirects=False)
+    except Exception:
+        pass
+    cookies = {c.name: c.value for c in sess.cookies if c.value}
+    expires = {c.name: int(c.expires) for c in sess.cookies if c.value and c.expires}
+    if not cookies.get("hatch_sess"):
+        raise RuntimeError("登录未返回 hatch_sess")
+    return cookies, expires
+
+
+@app.post("/admin/accounts/card/import")
+def card_import(req: CardImportRequest, _=Depends(auth)):
+    lines = [ln.strip() for ln in (req.cards or "").splitlines() if ln.strip()]
+    if not lines:
+        raise HTTPException(400, "没有可导入的卡密行")
+    results = []
+    for line in lines:
+        parts = [p.strip() for p in line.split("----")]
+        if len(parts) < 3:
+            results.append({"line": line[:60], "ok": False, "error": "格式应为 邮箱----密码----2FA密钥"})
+            continue
+        email, password, secret = parts[0].lower(), parts[1], parts[2]
+        try:
+            cookies, expires = _muse_password_login(email, password, secret)
+            existing = next((a for a in store.accounts if (a.get("label") or "").lower() == email), None)
+            if existing:
+                acc = store.update_account(existing["id"], cookies=cookies, cookies_exp=expires,
+                                           ok=True, note="卡密登录更新")
+                results.append({"email": email, "ok": True, "id": acc["id"], "updated": True,
+                                "cookies": len(cookies)})
+            else:
+                acc = store.add_account(cookies, email, cookies_exp=expires)
+                results.append({"email": email, "ok": True, "id": acc["id"], "cookies": len(cookies)})
+        except Exception as exc:  # noqa: BLE001
+            results.append({"email": email, "ok": False, "error": str(exc)[:200]})
+    ok_count = sum(1 for r in results if r["ok"])
+    return {"ok": ok_count, "total": len(results), "results": results}
 
 
 # One short-lived receipt per account; credentials are represented only by a hash.
