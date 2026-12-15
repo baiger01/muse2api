@@ -429,6 +429,8 @@ class ProtoEngine(MuseEngine):
         target_mid = None
         in_turn = False
         found: list[dict] = []
+        reply_text: list[str] = []
+        turn_done = False
         for ev in self._iter_events(sess, sub_sid, deadline):
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("生成被取消")
@@ -447,13 +449,17 @@ class ProtoEngine(MuseEngine):
             if name == "delta.message_start":
                 if p.get("message_id"):
                     target_mid = p.get("message_id")
+                    if not in_turn:
+                        # 历史回放里的旧 message_done 不能算本轮结束
+                        turn_done = False
                     in_turn = True
             elif name == "delta.presentation":
                 # History replay emits old presentations before our turn starts;
-                # accept only those inside message_start .. message_done.
+                # accept only those after our turn's first message_start.
                 if not in_turn:
                     continue
                 data = p.get("data") or {}
+                added = False
                 for kind_key, media_kind in (("videos", "video"), ("images", "image")):
                     for item in (data.get(kind_key) or []):
                         variants = item.get("variants") or {}
@@ -461,21 +467,40 @@ class ProtoEngine(MuseEngine):
                         if url:
                             found.append({"kind": media_kind, "url": url, "mime": item.get("mime") or "",
                                           "local_path": item.get("path") or "", "label": item.get("label")})
-                if found:
+                            added = True
+                if added:
                     try:
                         if on_progress:
                             on_progress(50)
                     except Exception:
                         pass
+                    # 助手可能先发一句「收到，正在生成…」并 message_done（turn_done 已置位），
+                    # 随后才把真正的视频/图片 presentation 作为独立消息推过来。
+                    if turn_done:
+                        break
             elif name == "delta.message_done":
-                if target_mid and p.get("message_id") == target_mid:
+                # Muse 的媒体生成经常分两条消息：先文字回复（message_done），
+                # 过一会儿再推 presentation（视频要 40–120 秒）。没有拿到预期媒体前
+                # 不能因为第一条 message_done 就退出，否则必然 found=0。
+                turn_done = True
+                if found:
                     break
+            elif name == "task.status":
+                st = str(p.get("status") or "")
+                if in_turn and st == "completed" and (found or turn_done):
+                    break
+            elif name == "delta.text_append":
+                if target_mid is None or p.get("message_id") == target_mid:
+                    reply_text.append(str(p.get("text") or ""))
 
         matches = [f for f in found if f["kind"] == expect] or []
         if not matches and expect == "image":
             matches = found + matches
         if not matches:
-            raise MuseGenerationError(f"未拿到生成结果 (expect={expect}, found={len(found)})")
+            snippet = " ".join("".join(reply_text).split())[:200]
+            raise MuseGenerationError(
+                f"未拿到生成结果 (expect={expect}, found={len(found)})"
+                + (f" 回复：{snippet}" if snippet else ""))
         pick = matches[-1]
         try:
             if on_progress:

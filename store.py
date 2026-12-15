@@ -171,6 +171,7 @@ class Store:
                 a["expires_at"] = account_expiry(
                     ce, a.get("expiry_anchor") or a.get("created_at"))
         self.tasks: dict[str, dict] = _read(cfg.tasks_file, {})
+        self.video_batches: dict[str, dict] = _read(cfg.video_batches_file, {})
 
     # ---------- 账号 ----------
     def add_account(self, cookies: dict, label: str = "",
@@ -418,3 +419,31 @@ class Store:
             self.tasks = {k: v for k, v in self.tasks.items() if k in keep_ids}
             _write(self.cfg.tasks_file, self.tasks)
             return max(0, removed)
+
+    # ---------- 视频批量任务（多条提示词 × 每条 N 个视频） ----------
+    def create_video_batch(self, prompts: list[str], count: int,
+                           task_ids: list[str], items: list[dict] | None = None) -> dict:
+        with _LOCK:
+            bid = "batch_" + uuid.uuid4().hex[:16]
+            b = {"id": bid, "object": "video.batch", "created_at": int(time.time()),
+                 "prompts": list(prompts), "count": int(count),
+                 "task_ids": list(task_ids), "items": items or []}
+            self.video_batches[bid] = b
+            # 只保留最近 200 个批量记录，避免 JSON 无限增长
+            if len(self.video_batches) > 200:
+                olds = sorted(self.video_batches.values(),
+                              key=lambda x: x.get("created_at") or 0)
+                for old in olds[:len(self.video_batches) - 200]:
+                    self.video_batches.pop(old.get("id"), None)
+            _write(self.cfg.video_batches_file, self.video_batches)
+            return b
+
+    def get_video_batch(self, bid: str) -> dict | None:
+        with _LOCK:
+            return self.video_batches.get(bid)
+
+    def list_video_batches(self, limit: int = 30) -> list[dict]:
+        with _LOCK:
+            items = sorted(self.video_batches.values(),
+                           key=lambda b: b.get("created_at") or 0, reverse=True)
+            return items[:limit]

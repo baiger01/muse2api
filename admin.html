@@ -1318,6 +1318,25 @@
       <div style="margin-top:12px"><button class="primary-lg" id="vidBtn" onclick="runVideo()">开始生成视频</button></div>
       <div class="result" id="vidRes"></div>
     </div>
+
+    <div class="card">
+      <h3>批量视频生成 <span class="tag">POST /v1/videos/batch</span></h3>
+      <div class="hint">每行一个提示词，可设置「每个提示词生成多少个视频」。每个（提示词 × 序号）是一个独立视频任务，统一进入现有并发队列，由账号池自动轮转分配账号；页面自动轮询批量进度。</div>
+      <div class="row">
+        <div style="flex:3"><label>提示词（每行一个）</label>
+          <textarea id="vBatchPrompts" rows="4" placeholder="一只橙色小猫在草地上慢慢走动，阳光明媚&#10;一只柴犬戴着宇航头盔在月球上奔跑，电影感"></textarea></div>
+      </div>
+      <div class="row">
+        <div style="max-width:170px"><label>每个提示词生成(个)</label>
+          <input type="number" id="vBatchCount" value="1" min="1" max="20"></div>
+        <div style="max-width:140px"><label>比例</label>
+          <select id="vBatchSize"><option>16:9</option><option>9:16</option><option>1:1</option></select></div>
+        <div style="max-width:110px"><label>时长(秒)</label>
+          <input type="number" id="vBatchDur" value="5" min="1" max="30"></div>
+      </div>
+      <div style="margin-top:12px"><button class="primary-lg" id="vBatchBtn" onclick="runVideoBatch()">开始批量生成</button></div>
+      <div class="result" id="vBatchRes"></div>
+    </div>
   </section>
 
   <!-- ==================== 接入文档 ==================== -->
@@ -1380,6 +1399,22 @@ curl -X POST <span class="s">"BASE/v1/videos"</span> \
 <span class="c"># ② 轮询结果</span>
 curl <span class="s">"BASE/v1/videos/task_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
 <span class="c"># → {"status":"succeeded","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
+
+      <h4>4.1 批量生视频（多条提示词 × 每条 N 个视频）</h4>
+      <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># prompts 可直接给字符串数组，或每行一个提示词的多行文本；count = 每个提示词生成数量（默认 1）</span>
+curl -X POST <span class="s">"BASE/v1/videos/batch"</span> \
+  -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
+  -H <span class="s">"Content-Type: application/json"</span> \
+  -d <span class="s">'{"prompts":["一只小猫在草地上走动","一只柴犬在月球上奔跑"],"count":2,"duration":5,"size":"9:16"}'</span>
+<span class="c"># → {"id":"batch_xxx","status":"queued","total":4,"tasks":[{"id":"task_a","prompt_index":0,"variant_index":0}, ...]}</span>
+<span class="c"># 每个（提示词 × 序号）是一个独立视频任务，自动进入并发队列并由账号池轮转分配账号。</span>
+
+<span class="c"># 轮询整批进度（tasks[] 里每个任务带 status/progress/url/error）</span>
+curl <span class="s">"BASE/v1/videos/batch/batch_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
+<span class="c"># → {"status":"processing","total":4,"completed":1,"processing":1,"queued":2,"failed":0,"urls":["..."],"tasks":[...]}</span>
+
+<span class="c"># 最近批量记录</span>
+curl <span class="s">"BASE/v1/videos/batches?limit=20"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span></pre>
 
       <h4>5. Python（openai SDK 兼容）</h4>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="k">from</span> openai <span class="k">import</span> OpenAI
@@ -3436,6 +3471,72 @@ async function runVideo(){
   }catch(e){
     box.innerHTML = `<b style="color:var(--bad)">✗ 创建任务失败</b><pre class="out">${esc(e.message)}</pre>`;
     btn.disabled = false; btn.textContent = '开始生成视频';
+  }
+}
+
+let _vBatchSeq = 0;
+async function runVideoBatch(){
+  const btn = $('vBatchBtn'), box = $('vBatchRes');
+  const raw = ($('vBatchPrompts').value || '').trim();
+  const prompts = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!prompts.length) return toast('请输入至少一条提示词（每行一个）', 'warn');
+  const count = Math.max(1, parseInt($('vBatchCount').value) || 1);
+  const duration = parseInt($('vBatchDur').value) || 5;
+  const size = $('vBatchSize').value;
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>提交中…';
+  box.className = 'result show';
+  box.innerHTML = '<span class="spin"></span>正在创建批量视频任务…';
+  const seq = ++_vBatchSeq;
+  const t0 = Date.now();
+  const finish = () => { btn.disabled = false; btn.textContent = '开始批量生成'; };
+  try{
+    const b = await api('/v1/videos/batch', {method:'POST', body: JSON.stringify({prompts, count, duration, size})});
+    const render = (s) => {
+      if (seq !== _vBatchSeq) return false;
+      const el = Math.floor((Date.now()-t0)/1000);
+      const done = s.status === 'completed' || s.status === 'failed' || s.status === 'partial';
+      const color = s.status === 'completed' ? 'var(--ok)' : (s.status === 'failed' ? 'var(--bad)' : 'inherit');
+      const title = s.status === 'completed' ? '✓ 全部完成' : (s.status === 'failed' ? '✗ 全部失败' : (s.status === 'partial' ? '⚠ 部分完成' : '⏳ 生成中'));
+      const head = `<b style="color:${color}">${title}</b>
+        <span class="mono" style="color:var(--muted);margin-left:10px">批次 ${esc(s.id)} · ${s.completed}/${s.total} 完成${s.failed ? ' · ' + s.failed + ' 失败' : ''} · 排队 ${s.queued} · 进行中 ${s.processing} · ${el}s</span>`;
+      const rows = (s.tasks || []).map((t, i) => {
+        const st = t.status === 'completed' ? '<span style="color:var(--ok)">✓ 完成</span>'
+          : t.status === 'failed' ? '<span style="color:var(--bad)">✗ 失败</span>'
+          : t.status === 'processing' ? '<span>⟳ ' + (t.progress || 15) + '%</span>'
+          : '<span style="color:var(--muted)">… 排队</span>';
+        const p0 = t.prompt || '';
+        const p = p0.length > 48 ? p0.slice(0, 48) + '…' : p0;
+        const media = t.url
+          ? `<video src="${esc(t.url)}" controls playsinline style="max-width:240px;max-height:160px;display:block;margin-top:6px"></video>`
+          : (t.error ? `<div style="color:var(--bad);font-size:12px;margin-top:4px">${esc(t.error)}</div>` : '');
+        return `<div style="padding:8px 0;border-top:1px solid var(--line)">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span class="mono" style="color:var(--muted)">#${i + 1} P${(t.prompt_index ?? 0) + 1}.${(t.variant_index ?? 0) + 1}</span>
+            ${st}
+            <span style="flex:1;min-width:120px">${esc(p)}</span>
+            <span class="mono" style="color:var(--muted)">${esc(t.task_id)}</span>
+            ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">打开 ↗</a>` : ''}
+          </div>${media}</div>`;
+      }).join('');
+      box.innerHTML = head + `<div style="margin-top:8px">${rows}</div>`;
+      return !done;
+    };
+    let s = b;
+    const tick = async () => {
+      if (seq !== _vBatchSeq) return;
+      try{
+        s = await api('/v1/videos/batch/' + encodeURIComponent(b.id));
+      }catch(e){
+        box.insertAdjacentHTML('beforeend', `<div style="color:var(--bad);margin-top:8px">状态查询失败：${esc(e.message)}（稍后自动重试）</div>`);
+      }
+      if (render(s)) setTimeout(tick, 5000);
+      else { finish(); loadMedia(); loadTasks(); }
+    };
+    if (render(s)) setTimeout(tick, 5000);
+    else finish();
+  }catch(e){
+    box.innerHTML = `<b style="color:var(--bad)">✗ 创建批量任务失败</b><pre class="out">${esc(e.message)}</pre>`;
+    finish();
   }
 }
 

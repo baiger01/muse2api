@@ -84,6 +84,9 @@ BUSY_RETRY_MIN_REMAINING = max(0.0, float(os.environ.get("MUSE2API_BUSY_RETRY_MI
 VIDEO_HEDGE = os.environ.get("MUSE2API_VIDEO_HEDGE", "1") != "0"
 VIDEO_HEDGE_WINDOW = max(0.0, float(os.environ.get("MUSE2API_VIDEO_HEDGE_WINDOW", "1200")))
 VIDEO_HEDGE_LEASE_TIMEOUT = max(0.1, float(os.environ.get("MUSE2API_VIDEO_HEDGE_LEASE_TIMEOUT", "5")))
+# 批量视频接口（多条提示词 × 每条 N 个视频）的单条数量上限与单批任务总数上限
+BATCH_MAX_COUNT = max(1, int(os.environ.get("MUSE2API_BATCH_MAX_COUNT", "20")))
+BATCH_MAX_TASKS = max(1, int(os.environ.get("MUSE2API_BATCH_MAX_TASKS", "200")))
 _OVERLOAD_LOCK = threading.Lock()
 _last_overload = 0.0
 
@@ -596,6 +599,55 @@ class ImageRequest(BaseModel):
 
 class VideoRequest(BaseModel):
     prompt: str
+    model: str = "muse-video"
+    duration: int | None = None
+    size: str | None = None
+    aspect_ratio: str | None = None
+    resolution: str | None = None
+    timeout: int | None = None
+    extra: str | None = None
+    image: Any = None
+    images: list | None = None
+    videos: list | None = None
+    audios: list | None = None
+    files: list | None = None
+    image_url: Any = None
+    reference_image: str | None = None
+
+
+class VideoBatchItem(BaseModel):
+    """批量视频里的单条提示词项（可选独立的 count 与参考素材）。"""
+    prompt: str
+    count: int | None = None
+    duration: int | None = None
+    size: str | None = None
+    aspect_ratio: str | None = None
+    resolution: str | None = None
+    timeout: int | None = None
+    extra: str | None = None
+    image: Any = None
+    images: list | None = None
+    videos: list | None = None
+    audios: list | None = None
+    files: list | None = None
+    image_url: Any = None
+    reference_image: str | None = None
+
+
+class VideoBatchRequest(BaseModel):
+    """批量视频：多条提示词 × 每条提示词生成 N 个视频。
+
+    兼容写法：
+      - {"prompts": ["p1", "p2"], "count": 2}
+      - {"prompts": "p1\np2\np3", "videos_per_prompt": 2}
+      - {"items": [{"prompt": "p1", "count": 2}, {"prompt": "p2", "count": 1}]}
+    每个（提示词 × 序号）生成一个独立视频任务，共用现有并发队列与账号池。
+    """
+    prompts: list[Any] | str | None = None
+    items: list[VideoBatchItem] | None = None
+    count: int = 1
+    n: int | None = None
+    videos_per_prompt: int | None = None
     model: str = "muse-video"
     duration: int | None = None
     size: str | None = None
@@ -1152,10 +1204,9 @@ def build_video_prompt(r: VideoRequest, kinds: list[str] | None = None) -> str:
         else:
             parts.append(f"全新文生视频创作（纯文本全新生成，严禁参考任何历史图片或上下文）：生成一个视频（时长严格为 {dur} 秒）：{user_prompt}")
 
-    # 2026-12-13 起 muse 助手在会话没有 MuseGate 视频连接时会先问「要不要改用内置通道」，
-    # 没人回答就一直不出片。这里直接给出授权，避免每次都卡在确认环节（引擎仍会自动点选项兜底）。
-    parts.append("通道要求：请直接使用 Muse 内置通道按上述 brief 生成并交付成品视频文件，"
-                 "无需再向我确认通道或 MuseGate 连接，也不要只记待生成清单")
+    # 注意：不要再追加「请直接使用 Muse 内置通道…」之类的通道说明。
+    # 实测（协议引擎，2026-12-15）加上后助手只回复一句「收到，正在生成…」就结束本轮，
+    # 不发 delta.presentation 也不出片；纯 brief 反而 48 秒内直接生成。
     if r.resolution:
         parts.append(f"画质规格：{r.resolution}")
     if r.extra:
@@ -1781,18 +1832,13 @@ async def images_edits(request: Request, _=Depends(auth)):
 
 
 # ------------------------- 生视频（异步任务） -------------------------
-@app.post("/v1/videos")
-@app.post("/v1/videos/generations")
-async def create_video(req: VideoRequest, _=Depends(auth)):
-    ref_images = await asyncio.to_thread(
-        _prepare_reference_images, _video_references(req))
-
-    prompt = build_video_prompt(req, _reference_kinds(ref_images))
-    timeout = req.timeout or CFG.video_timeout
-    task = store.create_task("video", req.prompt)
-    store.update_task(task["id"], api_prompt=prompt, queue_elapsed=0.0)
-
-    store.update_task(task["id"], progress=10)
+def _launch_video_task(prompt_orig: str, prompt_built: str, timeout: int,
+                       ref_images: list[str], extra_fields: dict | None = None) -> dict:
+    """创建一个视频任务并启动后台 worker（排队/并发/账号分配均由 _run_generation 负责）。"""
+    task = store.create_task("video", prompt_orig)
+    store.update_task(task["id"], api_prompt=prompt_built, queue_elapsed=0.0, progress=10)
+    if extra_fields:
+        store.update_task(task["id"], **extra_fields)
 
     def worker():
         timing = TaskTiming(store, task["id"])
@@ -1802,7 +1848,7 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
         try:
             def prog_cb(p):
                 store.update_task(task["id"], progress=p)
-            res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
+            res, acc_id = _run_generation(prompt_built, "video", timeout, on_progress=prog_cb,
                                           reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
                 on_queue=timing.queued, on_error=timing.error)
             vurl = media_url(res["filename"])
@@ -1818,8 +1864,214 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
                               **timing.finish(), error=str(exc))
 
     threading.Thread(target=worker, daemon=True).start()
+    return task
+
+
+@app.post("/v1/videos")
+@app.post("/v1/videos/generations")
+async def create_video(req: VideoRequest, _=Depends(auth)):
+    ref_images = await asyncio.to_thread(
+        _prepare_reference_images, _video_references(req))
+
+    prompt = build_video_prompt(req, _reference_kinds(ref_images))
+    timeout = req.timeout or CFG.video_timeout
+    task = _launch_video_task(req.prompt, prompt, timeout, ref_images)
     return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
             "progress": 10, "created_at": task["created_at"]}
+
+
+_BATCH_TASK_STATUS = {"succeeded": "completed", "success": "completed", "done": "completed",
+                      "error": "failed"}
+
+
+def _video_task_view(t: dict) -> dict:
+    status = _BATCH_TASK_STATUS.get(t.get("status") or "", t.get("status") or "queued")
+    out = {"id": t["id"], "task_id": t["id"], "prompt": t.get("prompt"),
+           "status": status, "progress": t.get("progress") or 0,
+           "prompt_index": t.get("prompt_index"), "variant_index": t.get("variant_index"),
+           "created_at": t.get("created_at"), "updated_at": t.get("updated_at")}
+    if t.get("account"):
+        out["account"] = t.get("account")
+    result = t.get("result") if isinstance(t.get("result"), dict) else {}
+    vurl = t.get("url") or result.get("url")
+    if status == "completed":
+        out["progress"] = 100
+        if vurl:
+            out["url"] = vurl
+            out["video"] = {"url": vurl}
+        if result:
+            out["result"] = result
+    elif status == "processing":
+        out["progress"] = max(out.get("progress") or 0, 15)
+    elif status == "failed":
+        out["error"] = t.get("error") or "生成失败"
+    return out
+
+
+def _video_batch_view(batch: dict) -> dict:
+    tasks = []
+    counts = {"queued": 0, "processing": 0, "completed": 0, "failed": 0}
+    for tid in batch.get("task_ids") or []:
+        t = store.get_task(tid)
+        if not t:
+            continue
+        v = _video_task_view(t)
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+        tasks.append(v)
+    total = len(tasks)
+    active = counts["queued"] + counts["processing"]
+    if active == 0:
+        if total > 0 and counts["completed"] == total:
+            status = "completed"
+        elif total > 0 and counts["failed"] == total:
+            status = "failed"
+        else:
+            status = "partial"
+    elif counts["processing"] or counts["completed"] or counts["failed"]:
+        status = "processing"
+    else:
+        status = "queued"
+    urls = [t["url"] for t in tasks if t.get("url")]
+    return {"id": batch["id"], "batch_id": batch["id"], "object": "video.batch",
+            "status": status, "total": total, "count": batch.get("count"),
+            "prompts": batch.get("prompts") or [], "created_at": batch.get("created_at"),
+            "queued": counts["queued"], "processing": counts["processing"],
+            "completed": counts["completed"], "failed": counts["failed"],
+            "urls": urls, "tasks": tasks}
+
+
+@app.post("/v1/videos/batch")
+@app.post("/v1/videos/generations/batch")
+async def create_video_batch(req: VideoBatchRequest, _=Depends(auth)):
+    default_count = req.videos_per_prompt if req.videos_per_prompt is not None else (
+        req.n if req.n is not None else req.count)
+
+    def _bad(msg: str):
+        raise HTTPException(400, msg)
+
+    try:
+        default_count = int(default_count)
+    except (TypeError, ValueError):
+        _bad("count 必须是整数")
+    if default_count < 1:
+        _bad("每个提示词至少生成 1 个视频")
+    if default_count > BATCH_MAX_COUNT:
+        _bad(f"每个提示词最多生成 {BATCH_MAX_COUNT} 个视频（当前 {default_count}）")
+
+    entries: list[dict] = []
+    if req.items:
+        for it in req.items:
+            p = (it.prompt or "").strip()
+            if not p:
+                continue
+            c = default_count if it.count is None else it.count
+            entries.append({"prompt": p, "count": c, "sub": it})
+    elif req.prompts is not None:
+        raw_prompts = req.prompts
+        if isinstance(raw_prompts, str):
+            raw_prompts = raw_prompts.splitlines()
+        if not isinstance(raw_prompts, list):
+            _bad("prompts 必须是字符串数组或多行文本")
+        for raw in raw_prompts:
+            if isinstance(raw, str):
+                p = raw.strip()
+                if not p:
+                    continue
+                entries.append({"prompt": p, "count": default_count})
+            elif isinstance(raw, dict):
+                p = str(raw.get("prompt") or "").strip()
+                if not p:
+                    continue
+                raw_c = raw.get("count", raw.get("n", default_count))
+                try:
+                    c = int(raw_c)
+                except (TypeError, ValueError):
+                    _bad("count 必须是整数")
+                entries.append({"prompt": p, "count": c, "raw": raw})
+            else:
+                _bad("prompts 元素必须是字符串或对象")
+    else:
+        _bad("缺少 prompts（提示词字符串数组，或每行一个提示词的多行文本）")
+    if not entries:
+        _bad("没有有效的提示词")
+
+    total = 0
+    for e in entries:
+        if e["count"] < 1:
+            _bad(f"提示词「{e['prompt'][:30]}」的 count 必须 ≥ 1")
+        if e["count"] > BATCH_MAX_COUNT:
+            _bad(f"每个提示词最多生成 {BATCH_MAX_COUNT} 个视频（当前 {e['count']}）")
+        total += e["count"]
+    if total > BATCH_MAX_TASKS:
+        _bad(f"单次批量最多 {BATCH_MAX_TASKS} 个视频任务（当前 {total}）")
+
+    override_fields = ("duration", "size", "aspect_ratio", "resolution", "timeout", "extra",
+                       "image", "images", "videos", "audios", "files", "image_url",
+                       "reference_image")
+    launched: list[tuple[dict, int, int]] = []
+    prompts_list: list[str] = []
+    for pi, e in enumerate(entries):
+        fields = dict(model=req.model, duration=req.duration, size=req.size,
+                      aspect_ratio=req.aspect_ratio, resolution=req.resolution,
+                      timeout=req.timeout, extra=req.extra, image=req.image,
+                      images=req.images, videos=req.videos, audios=req.audios,
+                      files=req.files, image_url=req.image_url,
+                      reference_image=req.reference_image)
+        sub = e.get("sub")
+        if sub is not None:
+            for f in override_fields:
+                val = getattr(sub, f, None)
+                if val is not None:
+                    fields[f] = val
+        else:
+            raw = e.get("raw") or {}
+            for f in override_fields:
+                if raw.get(f) is not None:
+                    fields[f] = raw.get(f)
+        vreq = VideoRequest(prompt=e["prompt"], **fields)
+        ref_images = await asyncio.to_thread(
+            _prepare_reference_images, _video_references(vreq))
+        built = build_video_prompt(vreq, _reference_kinds(ref_images))
+        timeout = vreq.timeout or CFG.video_timeout
+        prompts_list.append(e["prompt"])
+        for vi in range(e["count"]):
+            task = _launch_video_task(e["prompt"], built, timeout, ref_images,
+                                      {"prompt_index": pi, "variant_index": vi})
+            launched.append((task, pi, vi))
+
+    batch = store.create_video_batch(prompts_list, default_count,
+                                     [t["id"] for t, _, _ in launched])
+    out_tasks = []
+    for task, pi, vi in launched:
+        store.update_task(task["id"], batch_id=batch["id"])
+        out_tasks.append({"id": task["id"], "task_id": task["id"],
+                          "prompt": task["prompt"], "prompt_index": pi,
+                          "variant_index": vi, "status": "queued", "progress": 10})
+    return {"id": batch["id"], "batch_id": batch["id"], "object": "video.batch",
+            "status": "queued", "total": len(launched), "count": default_count,
+            "prompts": prompts_list, "created_at": batch["created_at"],
+            "tasks": out_tasks}
+
+
+@app.get("/v1/videos/batches")
+@app.get("/v1/videos/generations/batches")
+def list_video_batches(limit: int = 30, _=Depends(auth)):
+    limit = max(1, min(int(limit or 30), 200))
+    batches = store.list_video_batches(limit)
+    return {"object": "list",
+            "data": [{"id": b["id"], "batch_id": b["id"], "object": "video.batch",
+                      "created_at": b.get("created_at"), "count": b.get("count"),
+                      "prompts": b.get("prompts") or [],
+                      "total": len(b.get("task_ids") or [])} for b in batches]}
+
+
+@app.get("/v1/videos/batch/{batch_id}")
+@app.get("/v1/videos/generations/batch/{batch_id}")
+def get_video_batch(batch_id: str, _=Depends(auth)):
+    batch = store.get_video_batch(batch_id)
+    if not batch:
+        raise HTTPException(404, "batch 不存在")
+    return _video_batch_view(batch)
 
 
 @app.get("/v1/videos/{task_id}")
