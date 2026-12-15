@@ -146,7 +146,30 @@ class ProtoEngine(MuseEngine):
         pass
 
     def refresh(self, cookies, expires=None, account_id=None):
-        pass
+        """真实校验会话（/api/session），供 /admin/accounts/{id}/test 与导入后自动测试使用。"""
+        proxy = self._account_proxy(account_id)
+        hdrs = self._session_headers(cookies)
+        try:
+            with request_proxy_context(proxy) as po:
+                r = requests.get("https://muse.ai/api/session", headers=hdrs,
+                                 timeout=15, allow_redirects=False, **po)
+        except requests.RequestException as exc:
+            if proxy:
+                raise MuseProxyError(f"账号代理请求失败 ({type(exc).__name__})") from None
+            raise MuseGenerationError(f"/api/session 网络请求失败 ({type(exc).__name__})") from None
+        if r.status_code == 401:
+            raise MuseAuthError("会话认证失败 (/api/session HTTP 401)，请重新登录")
+        if r.status_code != 200:
+            raise MuseGenerationError(f"/api/session HTTP {r.status_code}")
+        try:
+            sj = r.json() or {}
+        except ValueError:
+            raise MuseGenerationError("/api/session 返回非 JSON") from None
+        if not sj.get("vm_id"):
+            raise MuseSessionUnavailable("muse 会话未分配工作区 (no vm_id)")
+        if str(sj.get("vm_state") or "").upper() == "DISABLED":
+            raise MuseGenerationError("muse 工作区已被禁用 (vm_state=DISABLED)")
+        return sj
 
     def close_current_page(self):
         pass
