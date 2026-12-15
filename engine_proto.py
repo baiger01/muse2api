@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import os
 import threading
 import time
@@ -65,6 +66,64 @@ def _items_from_reference_images(refs) -> list[dict]:
     return items
 
 
+# Next.js server-action id of the Settings -> Usage panel (build-specific hash;
+# override with MUSE2API_QUOTA_ACTION_ID if muse.ai ships a new build).
+_QUOTA_ACTION_ID = os.environ.get("MUSE2API_QUOTA_ACTION_ID") or "40b8543b16fd341fb0eabb78dda06647b09e0e8472"
+_QUOTA_ACTION_BODY = '[{"includeAgreement":true}]'
+
+
+def _parse_quota_subscription(text: str):
+    for line in (text or "").splitlines():
+        i = line.find(":")
+        if i <= 0:
+            continue
+        try:
+            obj = json.loads(line[i + 1:])
+        except Exception:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("subscription"), dict):
+            return obj
+    return None
+
+
+def _quota_view_from_subscription(obj: dict) -> dict:
+    sub = obj.get("subscription") if isinstance(obj.get("subscription"), dict) else {}
+    usage = sub.get("usage") or {}
+    tier = sub.get("tier") or {}
+    out = {"found": False}
+    pct = usage.get("percentUsed")
+    if isinstance(pct, (int, float)):
+        out["weekly_used_pct"] = int(pct) if float(pct).is_integer() else pct
+    plan = tier.get("name") or tier.get("tierId") or tier.get("tierCode")
+    if plan:
+        out["plan"] = plan
+    rs = usage.get("resetsAt")
+    if isinstance(rs, (int, float)) and rs > 0:
+        try:
+            import datetime
+            out["weekly_reset"] = datetime.datetime.fromtimestamp(rs).strftime("%m月%d日")
+        except Exception:
+            pass
+    subtitle = sub.get("statusSubtitle")
+    if isinstance(subtitle, str) and subtitle:
+        out["weekly_reset_text"] = subtitle
+    total = sub.get("topupTotal")
+    bal = sub.get("topupBalance")
+    if isinstance(total, (int, float)) and total > 0 and isinstance(bal, (int, float)):
+        out["extra_used_pct"] = int(round((1 - bal / total) * 100))
+        label = sub.get("topupRowValueLabel") or ""
+        m = re.search(r"[（(]([^）)]+)[）)]", label)
+        out["extra_left"] = m.group(1).strip() if m else str(bal)
+        out["extra_balance"] = bal
+        out["extra_total"] = total
+        out["extra_expires"] = "never"
+    if usage.get("quotaStatus"):
+        out["quota_status"] = usage.get("quotaStatus")
+    out["raw"] = json.dumps(sub, ensure_ascii=False)[:2000]
+    out["found"] = "weekly_used_pct" in out
+    return out
+
+
 class ProtoEngine(MuseEngine):
     def __init__(self, cfg):
         super().__init__(cfg)
@@ -100,8 +159,41 @@ class ProtoEngine(MuseEngine):
         return {}
 
     def quota(self, cookies, expires=None, account_id=None):
-        # Quota UI scraping is browser-only.  The admin panel tolerates found=False.
-        return {"found": False, "note": "protocol engine: quota query not implemented"}
+        # The Settings -> Usage panel reads its data through a Next.js server action:
+        # POST https://muse.ai/ with Next-Action header; the response is RSC flight
+        # text whose second line is JSON {success, subscription:{usage, topup...}}.
+        headers = {
+            "User-Agent": _UA,
+            "Accept": "text/x-component",
+            "Content-Type": "text/plain;charset=UTF-8",
+            "Origin": "https://muse.ai",
+            "Referer": "https://muse.ai/",
+            "Accept-Language": "zh-CN",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+            "Next-Action": _QUOTA_ACTION_ID,
+            "Cookie": _cookie_header(cookies),
+        }
+        proxy = self._account_proxy(account_id)
+        try:
+            with request_proxy_context(proxy) as po:
+                r = requests.post("https://muse.ai/", headers=headers,
+                                  data=_QUOTA_ACTION_BODY, timeout=20, **po)
+        except requests.RequestException as exc:
+            if proxy:
+                raise MuseProxyError(f"账号代理请求额度接口失败 ({type(exc).__name__})") from None
+            raise MuseGenerationError(f"额度查询请求失败 ({type(exc).__name__})") from None
+        if r.status_code == 401:
+            raise MuseAuthError("额度查询：会话已失效 (HTTP 401)")
+        if r.status_code != 200:
+            raise MuseGenerationError(f"额度查询 HTTP {r.status_code}")
+        # text/x-component has no charset, requests would decode it as latin-1
+        text = r.content.decode("utf-8", "replace")
+        obj = _parse_quota_subscription(text)
+        if not obj:
+            raise MuseGenerationError("额度响应解析失败")
+        return _quota_view_from_subscription(obj)
 
     # ------------------------------------------------------------------ gateway plumbing
     def _account_proxy(self, account_id):
