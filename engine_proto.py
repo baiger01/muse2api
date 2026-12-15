@@ -22,6 +22,7 @@ from engine import (MuseAuthError, MuseEngine, MuseGenerationError, MuseProxyErr
                     MuseServiceBusyError, MuseSessionUnavailable)
 from proxy import request_proxy_context
 from proto_client import CAPS, GatewaySession
+from fingerprint import random_browser_headers
 
 log = logging.getLogger("muse2api.proto")
 
@@ -163,12 +164,11 @@ class ProtoEngine(MuseEngine):
         # POST https://muse.ai/ with Next-Action header; the response is RSC flight
         # text whose second line is JSON {success, subscription:{usage, topup...}}.
         headers = {
-            "User-Agent": _UA,
+            **random_browser_headers(),
             "Accept": "text/x-component",
             "Content-Type": "text/plain;charset=UTF-8",
             "Origin": "https://muse.ai",
             "Referer": "https://muse.ai/",
-            "Accept-Language": "zh-CN",
             "Sec-Fetch-Site": "same-origin",
             "Sec-Fetch-Mode": "cors",
             "Sec-Fetch-Dest": "empty",
@@ -206,9 +206,10 @@ class ProtoEngine(MuseEngine):
         return proxy
 
     def _session_headers(self, cookies: dict) -> dict:
-        return {"User-Agent": _UA, "Origin": "https://muse.ai", "Referer": "https://muse.ai/",
+        return {**random_browser_headers(),
+                "Origin": "https://muse.ai", "Referer": "https://muse.ai/",
                 "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors",
-                "Sec-Fetch-Dest": "empty", "Accept-Language": "zh-CN",
+                "Sec-Fetch-Dest": "empty",
                 "Cookie": _cookie_header(cookies)}
 
     def _open_session(self, cookies: dict, account_id: str | None, timeout: float = 25.0) -> GatewaySession:

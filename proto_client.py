@@ -330,7 +330,10 @@ class GatewaySession:
     """One connected noise session: handshake + multiplexed HTTP-over-tunnel requests."""
 
     def __init__(self, ws_url: str, *, timeout: float = 20.0):
-        self.conn = ws_connect(ws_url, max_size=None, ping_interval=None, open_timeout=timeout)
+        from fingerprint import random_browser_headers
+        self.conn = ws_connect(ws_url, max_size=None, ping_interval=None, open_timeout=timeout,
+                               origin="https://muse.ai",
+                               user_agent_header=random_browser_headers()["User-Agent"])
         self.xx = NoiseXX()
         self.conn.send(self.xx.write_m1())
         m2 = self.conn.recv(timeout=timeout)

@@ -67,6 +67,7 @@ from store import (
 )
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
+from fingerprint import random_browser_headers
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
                         source_version, video_thumbnail)
 
@@ -2511,9 +2512,9 @@ _OTP_FLOWS: dict[str, dict] = {}
 _OTP_FLOW_TTL = 600
 
 
-def _otp_headers(csrf_token: str | None = None) -> dict:
+def _otp_headers(csrf_token: str | None = None, fp: dict | None = None) -> dict:
     h = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        **(fp or random_browser_headers()),
         "Accept": "*/*",
         "Content-Type": "application/json",
         "Origin": "https://muse.ai",
@@ -2542,8 +2543,9 @@ def otp_send(req: OtpSendRequest, _=Depends(auth)):
     _otp_cleanup()
     import requests
     sess = requests.Session()
+    fp = random_browser_headers()
     try:
-        r = sess.post("https://muse.ai/api/auth/native/restart", headers=_otp_headers(),
+        r = sess.post("https://muse.ai/api/auth/native/restart", headers=_otp_headers(fp=fp),
                       data="{}", timeout=15, allow_redirects=False)
         if r.status_code not in (200, 201):
             raise HTTPException(502, f"native/restart 失败 (HTTP {r.status_code})")
@@ -2554,14 +2556,14 @@ def otp_send(req: OtpSendRequest, _=Depends(auth)):
         if not csrf:
             raise HTTPException(502, "native/restart 未返回 csrf_token")
         r2 = sess.post("https://muse.ai/api/auth/native/send-otp",
-                       headers=_otp_headers(csrf),
+                       headers=_otp_headers(csrf, fp),
                        json={"contact_point": email, "region": "CN"},
                        timeout=15, allow_redirects=False)
         if r2.status_code not in (200, 201):
             raise HTTPException(502, f"send-otp 失败 (HTTP {r2.status_code}): {r2.text[:200]}")
     except requests.RequestException as exc:
         raise HTTPException(502, f"访问 muse.ai 失败 ({type(exc).__name__})") from None
-    _OTP_FLOWS[email] = {"session": sess, "csrf": csrf, "at": time.time()}
+    _OTP_FLOWS[email] = {"session": sess, "csrf": csrf, "at": time.time(), "fp": fp}
     return {"ok": True, "message": "验证码已发送"}
 
 
@@ -2578,7 +2580,7 @@ def otp_verify(req: OtpVerifyRequest, _=Depends(auth)):
     import requests
     sess = flow["session"]
     csrf = flow["csrf"]
-    hdr = _otp_headers(csrf)
+    hdr = _otp_headers(csrf, flow.get("fp"))
     try:
         r = sess.post("https://muse.ai/api/auth/native/confirm-otp", headers=hdr,
                       json={"otp_code": code, "remember_device": True,
@@ -2698,7 +2700,7 @@ def _muse_password_login(email: str, password: str, totp_secret: str):
     """Pure-HTTP Muse login: restart -> send-otp (contact) -> confirm-password(encrypted) -> two-factor(TOTP)."""
     import requests
     sess = requests.Session()
-    h = _otp_headers()
+    h = _otp_headers(fp=random_browser_headers())
     r = sess.post("https://muse.ai/api/auth/native/restart", headers=h, data="{}", timeout=15, allow_redirects=False)
     if r.status_code not in (200, 201):
         raise RuntimeError(f"restart HTTP {r.status_code}")
