@@ -51,27 +51,71 @@
     <div class="card">
       <h3>
         <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-        添加账号 <span class="tag">支持批量</span>
+        添加账号 <span class="tag">支持批量 · 导入后自动测试</span>
       </h3>
-      <div class="hint" data-i18n="add-account-hint">
-        从浏览器复制 <b>muse.ai</b> 的 Cookie 字符串粘贴进来即可。必要 cookie：
-        <code>hatch_sess</code>。<code>hatch_vml</code> 为可选工作区令牌，缺少时不阻止导入。
-        批量导入时每行一个账号，格式 <code>标签 | cookie串</code>（标签可省略）。
+      <div class="add-tabs" role="tablist" aria-label="导入方式">
+        <button type="button" class="add-tab active" data-add-tab="card" onclick="switchAddTab('card')">卡密批量登录</button>
+        <button type="button" class="add-tab" data-add-tab="cookie" onclick="switchAddTab('cookie')">Cookie 导入</button>
+        <button type="button" class="add-tab" data-add-tab="otp" onclick="switchAddTab('otp')">邮箱验证码</button>
       </div>
-      <div class="add-acc-grid">
-        <div class="add-acc-cookie">
-          <label>Cookie 字符串</label>
-          <textarea id="newCookie" rows="3" placeholder="hatch_sess=...; hatch_vml=...&#10;或批量：&#10;acc-01 | hatch_sess=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_vml=..."></textarea>
+
+      <!-- 方式一：卡密批量登录 -->
+      <div class="add-pane active" id="addPaneCard">
+        <div class="hint">
+          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。纯 HTTP 登录（密码 + TOTP），无需浏览器；导入成功后会自动触发一次账号测试。
         </div>
-        <div class="add-acc-side">
+        <div class="add-acc-cookie">
+          <label>卡密列表（每行：邮箱----密码----2FA密钥）</label>
+          <textarea id="cardBatch" rows="4" placeholder="xxx@outlook.com----password----2FA密钥"></textarea>
+        </div>
+        <div class="add-acc-actions" style="margin-top:10px">
+          <button class="primary-lg" id="cardImportBtn" onclick="cardImport()">批量登录并导入</button>
+          <button class="ghost" onclick="$('cardProgress').textContent='';">清空进度</button>
+        </div>
+        <pre id="cardProgress" class="hint" style="margin-top:8px;white-space:pre-line;max-height:220px;overflow:auto;font-family:monospace;font-size:12px"></pre>
+      </div>
+
+      <!-- 方式二：Cookie 导入 -->
+      <div class="add-pane" id="addPaneCookie">
+        <div class="hint" data-i18n="add-account-hint">
+          从浏览器复制 <b>muse.ai</b> 的 Cookie 字符串粘贴进来即可。必要 cookie：
+          <code>hatch_sess</code>。<code>hatch_vml</code> 为可选工作区令牌，缺少时不阻止导入。
+          批量导入时每行一个账号，格式 <code>标签 | cookie串</code>（标签可省略）。
+        </div>
+        <div class="add-acc-grid">
+          <div class="add-acc-cookie">
+            <label>Cookie 字符串</label>
+            <textarea id="newCookie" rows="3" placeholder="hatch_sess=...; hatch_vml=...&#10;或批量：&#10;acc-01 | hatch_sess=...; hatch_vml=...&#10;acc-02 | hatch_sess=...; hatch_vml=..."></textarea>
+          </div>
+          <div class="add-acc-side">
+            <div>
+              <label>账号标签（单条导入用）</label>
+              <input type="text" id="newLabel" placeholder="例如 muse-main">
+            </div>
+            <div class="add-acc-actions">
+              <button class="primary-lg" onclick="addAccount(false)">导入账号</button>
+              <button class="ghost" onclick="document.getElementById('newCookie').value='';">清空</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 方式三：邮箱验证码 -->
+      <div class="add-pane" id="addPaneOtp">
+        <div class="hint">
+          邮箱验证码登录（纯 HTTP，无需浏览器 / 扩展）— 输入邮箱收验证码，登录成功后自动加入账号池并自动测试一次。
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
           <div>
-            <label>账号标签（单条导入用）</label>
-            <input type="text" id="newLabel" placeholder="例如 muse-main">
+            <label>邮箱</label>
+            <input type="text" id="otpEmail" placeholder="name@example.com" autocomplete="off">
           </div>
-          <div class="add-acc-actions">
-            <button class="primary-lg" onclick="addAccount(false)">导入账号</button>
-            <button class="ghost" onclick="document.getElementById('newCookie').value='';">清空</button>
+          <button class="ghost" id="otpSendBtn" onclick="otpSend()">发送验证码</button>
+          <div>
+            <label>验证码</label>
+            <input type="text" id="otpCode" placeholder="6 位验证码" autocomplete="off" style="width:120px">
           </div>
+          <button class="primary-lg" onclick="otpVerify()">登录并添加</button>
         </div>
       </div>
     </div>

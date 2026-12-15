@@ -59,6 +59,22 @@ curl -X POST <span class="s">"BASE/v1/videos"</span> \
 curl <span class="s">"BASE/v1/videos/task_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
 <span class="c"># → {"status":"succeeded","result":{"url":"/v1/media/xxx.mp4"}}</span></pre>
 
+      <h4>4.1 批量生视频（多条提示词 × 每条 N 个视频）</h4>
+      <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="c"># prompts 可直接给字符串数组，或每行一个提示词的多行文本；count = 每个提示词生成数量（默认 1）</span>
+curl -X POST <span class="s">"BASE/v1/videos/batch"</span> \
+  -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span> \
+  -H <span class="s">"Content-Type: application/json"</span> \
+  -d <span class="s">'{"prompts":["一只小猫在草地上走动","一只柴犬在月球上奔跑"],"count":2,"duration":5,"size":"9:16"}'</span>
+<span class="c"># → {"id":"batch_xxx","status":"queued","total":4,"tasks":[{"id":"task_a","prompt_index":0,"variant_index":0}, ...]}</span>
+<span class="c"># 每个（提示词 × 序号）是一个独立视频任务，自动进入并发队列并由账号池轮转分配账号。</span>
+
+<span class="c"># 轮询整批进度（tasks[] 里每个任务带 status/progress/url/error）</span>
+curl <span class="s">"BASE/v1/videos/batch/batch_xxx"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span>
+<span class="c"># → {"status":"processing","total":4,"completed":1,"processing":1,"queued":2,"failed":0,"urls":["..."],"tasks":[...]}</span>
+
+<span class="c"># 最近批量记录</span>
+curl <span class="s">"BASE/v1/videos/batches?limit=20"</span> -H <span class="s">"Authorization: Bearer $MUSE2API_KEY"</span></pre>
+
       <h4>5. Python（openai SDK 兼容）</h4>
       <pre class="code"><span class="cp" onclick="cp(this)">复制</span><span class="k">from</span> openai <span class="k">import</span> OpenAI
 <span class="k">import</span> time

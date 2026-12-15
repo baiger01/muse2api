@@ -12,6 +12,15 @@ function setLang(v){
 }
 /* 整句：中文 → 英文 */
 const I18N_EN = {
+  "卡密批量登录": "Card batch login",
+  "Cookie 导入": "Cookie import",
+  "邮箱验证码": "Email OTP",
+  "支持批量 · 导入后自动测试": "Batch import · auto-tested",
+  "批量登录并导入": "Log in batch & import",
+  "每个提示词生成(个)": "Videos per prompt",
+  "开始批量生成": "Start batch generation",
+  "批量视频生成": "Batch video generation",
+  "自动测试完成：": "Auto-test done: ",
   "排队与生成时限": "Queue and generation timeouts",
   "排队不占用生成时限。任务获得并发槽位和账号后开始计算生成时间；重试时等待账号也不计入。": "Queue time does not consume the generation budget. Execution starts after acquiring a slot and account; retry account waits are excluded too.",
   "独立排队时限（秒，0 为不限）": "Separate queue timeout (seconds; 0 = unlimited)",
@@ -344,6 +353,7 @@ const I18N_EN = {
   "🔑 请先在右上角填入 API Key 并点「保存」": "🔑 Enter the API Key in the top-right corner and click \"Save\" first",
   "请先粘贴 Cookie": "Please paste a cookie first",
   "正在真实打开 muse.ai 校验会话…": "Opening muse.ai to verify the session…",
+  "正在校验会话并刷新额度…": "Checking session and refreshing quota…",
   "正在为该账号执行会话静默续期…": "Silently renewing the session for this account…",
   "✓ 账号保活成功，新到期时间已更新": "✓ Keep-alive succeeded; new expiry updated",
   "未知错误": "unknown error",
@@ -665,4 +675,3 @@ if (LANG === 'en') {
     window[fn] = (msg, ...rest) => orig(t(msg), ...rest);
   }
 }
-

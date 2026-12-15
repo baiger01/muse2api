@@ -74,3 +74,68 @@ async function runVideo(){
   }
 }
 
+let _vBatchSeq = 0;
+async function runVideoBatch(){
+  const btn = $('vBatchBtn'), box = $('vBatchRes');
+  const raw = ($('vBatchPrompts').value || '').trim();
+  const prompts = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!prompts.length) return toast('请输入至少一条提示词（每行一个）', 'warn');
+  const count = Math.max(1, parseInt($('vBatchCount').value) || 1);
+  const duration = parseInt($('vBatchDur').value) || 5;
+  const size = $('vBatchSize').value;
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span>提交中…';
+  box.className = 'result show';
+  box.innerHTML = '<span class="spin"></span>正在创建批量视频任务…';
+  const seq = ++_vBatchSeq;
+  const t0 = Date.now();
+  const finish = () => { btn.disabled = false; btn.textContent = '开始批量生成'; };
+  try{
+    const b = await api('/v1/videos/batch', {method:'POST', body: JSON.stringify({prompts, count, duration, size})});
+    const render = (s) => {
+      if (seq !== _vBatchSeq) return false;
+      const el = Math.floor((Date.now()-t0)/1000);
+      const done = s.status === 'completed' || s.status === 'failed' || s.status === 'partial';
+      const color = s.status === 'completed' ? 'var(--ok)' : (s.status === 'failed' ? 'var(--bad)' : 'inherit');
+      const title = s.status === 'completed' ? '✓ 全部完成' : (s.status === 'failed' ? '✗ 全部失败' : (s.status === 'partial' ? '⚠ 部分完成' : '⏳ 生成中'));
+      const head = `<b style="color:${color}">${title}</b>
+        <span class="mono" style="color:var(--muted);margin-left:10px">批次 ${esc(s.id)} · ${s.completed}/${s.total} 完成${s.failed ? ' · ' + s.failed + ' 失败' : ''} · 排队 ${s.queued} · 进行中 ${s.processing} · ${el}s</span>`;
+      const rows = (s.tasks || []).map((t, i) => {
+        const st = t.status === 'completed' ? '<span style="color:var(--ok)">✓ 完成</span>'
+          : t.status === 'failed' ? '<span style="color:var(--bad)">✗ 失败</span>'
+          : t.status === 'processing' ? '<span>⟳ ' + (t.progress || 15) + '%</span>'
+          : '<span style="color:var(--muted)">… 排队</span>';
+        const p0 = t.prompt || '';
+        const p = p0.length > 48 ? p0.slice(0, 48) + '…' : p0;
+        const media = t.url
+          ? `<video src="${esc(t.url)}" controls playsinline style="max-width:240px;max-height:160px;display:block;margin-top:6px"></video>`
+          : (t.error ? `<div style="color:var(--bad);font-size:12px;margin-top:4px">${esc(t.error)}</div>` : '');
+        return `<div style="padding:8px 0;border-top:1px solid var(--line)">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span class="mono" style="color:var(--muted)">#${i + 1} P${(t.prompt_index ?? 0) + 1}.${(t.variant_index ?? 0) + 1}</span>
+            ${st}
+            <span style="flex:1;min-width:120px">${esc(p)}</span>
+            <span class="mono" style="color:var(--muted)">${esc(t.task_id)}</span>
+            ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">打开 ↗</a>` : ''}
+          </div>${media}</div>`;
+      }).join('');
+      box.innerHTML = head + `<div style="margin-top:8px">${rows}</div>`;
+      return !done;
+    };
+    let s = b;
+    const tick = async () => {
+      if (seq !== _vBatchSeq) return;
+      try{
+        s = await api('/v1/videos/batch/' + encodeURIComponent(b.id));
+      }catch(e){
+        box.insertAdjacentHTML('beforeend', `<div style="color:var(--bad);margin-top:8px">状态查询失败：${esc(e.message)}（稍后自动重试）</div>`);
+      }
+      if (render(s)) setTimeout(tick, 5000);
+      else { finish(); loadMedia(); loadTasks(); }
+    };
+    if (render(s)) setTimeout(tick, 5000);
+    else finish();
+  }catch(e){
+    box.innerHTML = `<b style="color:var(--bad)">✗ 创建批量任务失败</b><pre class="out">${esc(e.message)}</pre>`;
+    finish();
+  }
+}

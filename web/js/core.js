@@ -232,4 +232,3 @@ async function rotateKey(){
     toast('已生成新 Key 并立即生效，本页已自动更新', 'ok');
   }catch(e){ toast('生成失败：' + e.message, 'bad'); }
 }
-

@@ -122,7 +122,7 @@ async function loadPool(){
                   : '<span class="badge warn">○ 未检测</span>';
       const miss = a.essential_ok ? '' : ' <span class="badge bad" title="缺少核心 cookie，无法生成">缺核心</span>';
       return `<tr>
-        <td><b>${esc(a.label)}</b><div class="mono ellip proxy-summary" title="${esc(a.proxy?.server || '默认网络')}">${esc(a.proxy?.server || '默认网络')}</div>${proxyStatus(a)}</td>
+        <td><b>${esc(a.label)}</b>${a.proxy ? `<div class="mono ellip proxy-summary" title="${esc(a.proxy.server)}">${esc(a.proxy.server)}</div>` : ''}${proxyStatus(a)}</td>
         <td class="mono">${esc(a.id)}</td>
         <td>${badge}${miss}</td>
         <td>${expiryBadge(a)}</td>
@@ -132,15 +132,16 @@ async function loadPool(){
         <td class="mono" title="${a.last_used ? fmtTime(a.last_used) : ''}">${ago(a.last_used)}</td>
         <td class="mono ellip" title="${esc(a.note||'')}">${esc(a.note || '—')}</td>
         <td><div class="acts">
-          <button class="ghost mini act-btn" onclick="testAcc('${a.id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>测试</span></button>
-          <button class="ghost mini act-btn" onclick="keepaliveOne('${a.id}')" title="静默刷新会话令牌与有效期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>保活</span></button>
-          <button class="ghost mini act-btn" onclick="queryQuota('${a.id}', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>额度</span></button>
+          <button class="secondary mini act-btn" onclick="testAcc('${a.id}')" title="测试会话并刷新额度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>测试</span></button>
+          <button class="ghost mini act-btn" onclick="queryQuota('${a.id}', this)" title="刷新额度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>额度</span></button>
           <div class="more-wrap">
             <button class="ghost mini more-trigger" type="button" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event, this)">···</button>
             <div class="more-menu" role="menu">
+              <button type="button" role="menuitem" onclick="closeRowMenus();keepaliveOne('${a.id}')">保活</button>
+              <button type="button" role="menuitem" onclick="closeRowMenus();redeemInvite('${a.id}')">邀请码</button>
               <button type="button" role="menuitem" onclick="closeRowMenus();openProxy('${a.id}')">代理</button>
               <button type="button" role="menuitem" onclick="closeRowMenus();renameAcc('${a.id}','${esc(a.label)}')">改名</button>
-              <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新Cookie</button>
+              <button type="button" role="menuitem" onclick="closeRowMenus();updateCookies('${a.id}')">更新 Cookie</button>
               <div class="menu-sep"></div>
               <button type="button" role="menuitem" class="danger-item" onclick="closeRowMenus();delAcc('${a.id}','${esc(a.label)}')">删除</button>
             </div>
@@ -181,6 +182,42 @@ document.addEventListener('click', closeRowMenus);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRowMenus(); });
 window.addEventListener('scroll', closeRowMenus, true);
 
+function dismissExtNotice(){
+  try{ localStorage.setItem('muse2api_ext_notice_v103', '1'); }catch(e){}
+  const el = $('extensionUpgradeNotice');
+  if (el) el.style.display = 'none';
+}
+(function(){
+  try{
+    if (localStorage.getItem('muse2api_ext_notice_v103') === '1'){
+      const el = document.getElementById('extensionUpgradeNotice');
+      if (el) el.style.display = 'none';
+    }
+  }catch(e){}
+})();
+
+function switchAddTab(name){
+  document.querySelectorAll('.add-tab').forEach(b => b.classList.toggle('active', b.dataset.addTab === name));
+  document.querySelectorAll('.add-pane').forEach(p => p.classList.toggle('active', p.id === 'addPane' + name.charAt(0).toUpperCase() + name.slice(1)));
+}
+
+/* 账号导入后自动触发一次「测试」（校验会话并刷新额度） */
+async function autoTestAccount(id, logFn){
+  try{
+    const r = await api(`/admin/accounts/${id}/test`, {method:'POST'});
+    const ok = !!(r && r.ok);
+    const q = r && r.quota;
+    let detail = '';
+    if (r && r.quota_error) detail = `（额度读取失败：${r.quota_error}）`;
+    else if (q) detail = `（周 ${q.weekly_used_pct ?? '?'}%${q.extra_left ? ' · ' + q.extra_left : ''}）`;
+    if (logFn) logFn(`  ${ok ? '✓' : '✗'} 自动测试：${(r && r.message) || '无响应'}${detail}`);
+    return {ok, message: (r && r.message) || '', raw: r};
+  }catch(e){
+    if (logFn) logFn(`  ✗ 自动测试失败：${e.message}`);
+    return {ok: false, message: e.message};
+  }
+}
+
 async function addAccount(fromManual){
   const labelEl = $(fromManual ? 'mLabel' : 'newLabel');
   const ckEl    = $(fromManual ? 'mCookie' : 'newCookie');
@@ -189,17 +226,110 @@ async function addAccount(fromManual){
   if (!raw) return toast('请先粘贴 Cookie', 'warn');
   const lines = raw.split('\n').map(s => s.trim()).filter(Boolean);
   const body = (lines.length > 1) ? {batch: raw} : {label: label, cookie_header: raw};
+  const btn = document.querySelector('#addPaneCookie .primary-lg');
+  if (btn) btn.disabled = true;
   try{
     const r = await api('/admin/accounts', {method:'POST', body: JSON.stringify(body)});
     if (r.warning) toast(r.warning, 'warn');
     else toast(`成功导入 ${r.count} 个账号`, 'ok');
     ckEl.value = ''; labelEl.value = '';
     loadPool();
+    const ids = (r.added || []).map(x => x.id).filter(Boolean);
+    if (ids.length){
+      let okCount = 0;
+      for (const id of ids){
+        const tr = await autoTestAccount(id);
+        if (tr.ok) okCount++;
+      }
+      toast(`自动测试完成：${okCount}/${ids.length} 个会话有效`, okCount === ids.length ? 'ok' : 'warn');
+      loadPool();
+    }
   }catch(e){ toast('导入失败：' + e.message, 'bad'); }
+  finally{ if (btn) btn.disabled = false; }
+}
+
+async function otpSend(){
+  const email = ($('otpEmail').value || '').trim();
+  if (!email) return toast('请先输入邮箱', 'warn');
+  const btn = $('otpSendBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '发送中…'; }
+  try{
+    await api('/admin/accounts/otp/send', {method:'POST', body: JSON.stringify({email})});
+    toast('验证码已发送，请查收邮箱', 'ok');
+  }catch(e){ toast('发送失败：' + e.message, 'bad'); }
+  finally{ if (btn) { btn.disabled = false; btn.textContent = '发送验证码'; } }
+}
+
+async function otpVerify(){
+  const email = ($('otpEmail').value || '').trim();
+  const code  = ($('otpCode').value || '').trim();
+  if (!email || !code) return toast('请输入邮箱和验证码', 'warn');
+  const btn = document.querySelector('#addPaneOtp .primary-lg');
+  if (btn) btn.disabled = true;
+  try{
+    const r = await api('/admin/accounts/otp/verify', {method:'POST', body: JSON.stringify({email, code})});
+    if (r.warning) toast(r.warning, 'warn'); else toast('✓ 登录成功，已加入账号池', 'ok');
+    $('otpCode').value = '';
+    loadPool();
+    const id = r.account && r.account.id;
+    if (id){
+      const tr = await autoTestAccount(id);
+      toast(tr.ok ? '✓ 自动测试通过：' + (tr.message || '会话有效') : '⚠ 自动测试未通过：' + (tr.message || '未知错误'), tr.ok ? 'ok' : 'warn');
+      loadPool();
+    }
+  }catch(e){ toast('登录失败：' + e.message, 'bad'); }
+  finally{ if (btn) btn.disabled = false; }
+}
+
+let cardImportBusy = false;
+async function cardImport(){
+  if (cardImportBusy) return;
+  const raw = ($('cardBatch').value || '').trim();
+  if (!raw) return toast('请先粘贴卡密（每行：邮箱----密码----2FA密钥）', 'warn');
+  const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  cardImportBusy = true;
+  const btn = $('cardImportBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+  const prog = $('cardProgress');
+  prog.textContent = '';
+  const logLine = (text) => { prog.textContent += text + '\n'; prog.scrollTop = prog.scrollHeight; };
+  let ok = 0, fail = 0, skipped = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const email = lines[i].split('----')[0];
+    logLine(`[${i + 1}/${lines.length}] 正在登录 ${email} …`);
+    try {
+      const r = await api('/admin/accounts/card/import', {method: 'POST', body: JSON.stringify({cards: lines[i]})});
+      const item = (r.results || [])[0] || {};
+      if (item.skipped) { skipped++; logLine(`  ⏭ 跳过：已存在（账号ID ${item.id || ''}）`); }
+      else if (item.ok) {
+        ok++;
+        logLine(`  ✓ 成功  账号ID ${item.id || ''}  cookie ${item.cookies || '?'} 个`);
+        if (item.id) await autoTestAccount(item.id, logLine);
+        logLine('');
+      }
+      else { fail++; logLine(`  ✗ 失败: ${item.error || '未知错误'}`); }
+    } catch (e) { fail++; logLine(`  ✗ 失败: ${e.message}`); }
+    loadPool();
+  }
+  logLine(`\n完成：成功 ${ok} / 失败 ${fail} / 共 ${lines.length}`);
+  toast(`批量登录完成：成功 ${ok}，跳过 ${skipped}，失败 ${fail}`, (ok + skipped) ? 'ok' : 'warn');
+  if (ok + skipped > 0) $('cardBatch').value = '';
+  cardImportBusy = false;
+  if (btn) { btn.disabled = false; btn.textContent = '批量登录并导入'; }
+}
+
+async function redeemInvite(aid){
+  const code = prompt('输入要兑现的邀请码');
+  if (!code || !code.trim()) return;
+  try{
+    const r = await api(`/admin/accounts/${aid}/invite/redeem`, {method: 'POST', body: JSON.stringify({code: code.trim()})});
+    toast('✓ 邀请码兑换成功', 'ok');
+    queryQuota(aid);
+  }catch(e){ toast('兑换失败：' + e.message, 'bad'); }
 }
 
 async function testAcc(id){
-  toast('正在真实打开 muse.ai 校验会话…');
+  toast('正在校验会话并刷新额度…');
   try{
     const r = await api(`/admin/accounts/${id}/test`, {method:'POST'});
     const quotaStatus = r.quota_error ? `；额度读取失败：${r.quota_error}` : r.quota ? `；额度已刷新：${r.quota.weekly_used_pct ?? '?'}%` : '';
@@ -374,4 +504,3 @@ async function delAcc(id, label){
     toast('已删除', 'ok'); loadPool();
   }catch(e){ toast('删除失败：' + e.message, 'bad'); }
 }
-
