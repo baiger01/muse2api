@@ -2787,21 +2787,21 @@ def card_import(req: CardImportRequest, _=Depends(auth)):
             results.append({"line": line[:60], "ok": False, "error": "格式应为 邮箱----密码----2FA密钥"})
             continue
         email, password, secret = parts[0].lower(), parts[1], parts[2]
+        existing = next((a for a in store.accounts if (a.get("label") or "").lower() == email), None)
+        if existing:
+            results.append({"email": email, "ok": True, "skipped": True, "id": existing["id"],
+                            "message": "已存在，跳过"})
+            continue
         try:
             cookies, expires = _muse_password_login(email, password, secret)
-            existing = next((a for a in store.accounts if (a.get("label") or "").lower() == email), None)
-            if existing:
-                acc = store.update_account(existing["id"], cookies=cookies, cookies_exp=expires,
-                                           ok=True, note="卡密登录更新")
-                results.append({"email": email, "ok": True, "id": acc["id"], "updated": True,
-                                "cookies": len(cookies)})
-            else:
-                acc = store.add_account(cookies, email, cookies_exp=expires)
-                results.append({"email": email, "ok": True, "id": acc["id"], "cookies": len(cookies)})
+            acc = store.add_account(cookies, email, cookies_exp=expires)
+            results.append({"email": email, "ok": True, "id": acc["id"], "cookies": len(cookies)})
         except Exception as exc:  # noqa: BLE001
+            log.warning("卡密登录失败 %s: %s", email, exc)
             results.append({"email": email, "ok": False, "error": str(exc)[:200]})
-    ok_count = sum(1 for r in results if r["ok"])
-    return {"ok": ok_count, "total": len(results), "results": results}
+    ok_count = sum(1 for r in results if r["ok"] and not r.get("skipped"))
+    skipped = sum(1 for r in results if r.get("skipped"))
+    return {"ok": ok_count, "skipped": skipped, "total": len(results), "results": results}
 
 
 # One short-lived receipt per account; credentials are represented only by a hash.
