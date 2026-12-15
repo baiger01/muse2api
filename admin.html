@@ -851,8 +851,10 @@
         <textarea id="cardBatch" rows="3" placeholder="xxx@outlook.com----password----2FA密钥"></textarea>
       </div>
       <div class="add-acc-actions" style="margin-top:8px">
-        <button class="primary-lg" onclick="cardImport()">批量登录并导入</button>
+        <button class="primary-lg" id="cardImportBtn" onclick="cardImport()">批量登录并导入</button>
+        <button class="ghost" onclick="$('cardProgress').textContent='';">清空进度</button>
       </div>
+      <pre id="cardProgress" class="hint" style="margin-top:8px;white-space:pre-line;max-height:200px;overflow:auto;font-family:monospace;font-size:12px"></pre>
     </div>
 
     <div class="card">
@@ -2711,18 +2713,35 @@ async function otpVerify(){
   }catch(e){ toast('登录失败：' + e.message, 'bad'); }
 }
 
+let cardImportBusy = false;
 async function cardImport(){
+  if (cardImportBusy) return;
   const raw = ($('cardBatch').value || '').trim();
   if (!raw) return toast('请先粘贴卡密（每行：邮箱----密码----2FA密钥）', 'warn');
-  try{
-    toast('正在登录，多个账号会逐个处理，请稍候…');
-    const r = await api('/admin/accounts/card/import', {method:'POST', body: JSON.stringify({cards: raw})});
-    const fails = (r.results || []).filter(x => !x.ok);
-    if (fails.length) toast(`完成 ${r.ok}/${r.total}；失败：` + fails.map(f => (f.email || f.line || '') + ' → ' + f.error).join('；').slice(0, 400), 'warn');
-    else toast(`✓ 成功登录 ${r.ok}/${r.total} 个账号`, 'ok');
-    $('cardBatch').value = '';
+  const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  cardImportBusy = true;
+  const btn = $('cardImportBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '登录中…'; }
+  const prog = $('cardProgress');
+  prog.textContent = '';
+  const logLine = (text) => { prog.textContent += text + '\n'; prog.scrollTop = prog.scrollHeight; };
+  let ok = 0, fail = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const email = lines[i].split('----')[0];
+    logLine(`[${i + 1}/${lines.length}] 正在登录 ${email} …`);
+    try {
+      const r = await api('/admin/accounts/card/import', {method: 'POST', body: JSON.stringify({cards: lines[i]})});
+      const item = (r.results || [])[0] || {};
+      if (item.ok) { ok++; logLine(`  ✓ 成功${item.updated ? '（更新已有账号）' : ''}  账号ID ${item.id || ''}  cookie ${item.cookies || '?'} 个`); }
+      else { fail++; logLine(`  ✗ 失败: ${item.error || '未知错误'}`); }
+    } catch (e) { fail++; logLine(`  ✗ 失败: ${e.message}`); }
     loadPool();
-  }catch(e){ toast('批量登录失败：' + e.message, 'bad'); }
+  }
+  logLine(`\n完成：成功 ${ok} / 失败 ${fail} / 共 ${lines.length}`);
+  toast(`批量登录完成：成功 ${ok}，失败 ${fail}`, ok ? 'ok' : 'warn');
+  if (ok > 0) $('cardBatch').value = '';
+  cardImportBusy = false;
+  if (btn) { btn.disabled = false; btn.textContent = '批量登录并导入'; }
 }
 
 async function testAcc(id){
