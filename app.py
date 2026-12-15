@@ -3951,8 +3951,22 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
     except Exception:
         errors.append("远端版本文件读取失败")
     verified = bool(local_sha and remote_sha and remote_version)
-    has_update = bool((local_sha and remote_sha and local_sha != remote_sha) or
-                      (remote_version and local_version != remote_version))
+
+    def _version_tuple(value: str) -> tuple[int, ...]:
+        try:
+            return tuple(int(part) for part in re.findall(r"\d+", str(value))[:4])
+        except ValueError:
+            return ()
+
+    local_v, remote_v = _version_tuple(local_version), _version_tuple(remote_version)
+    if remote_v and local_v:
+        # Only a newer remote version (or, for equal versions, a newer commit) is an update.
+        version_newer = remote_v > local_v
+        same_version_newer_commit = bool(remote_v == local_v and local_sha and remote_sha and local_sha != remote_sha)
+        has_update = bool(version_newer or same_version_newer_commit)
+    else:
+        has_update = bool((local_sha and remote_sha and local_sha != remote_sha) or
+                          (remote_version and local_version != remote_version))
     data = {"repo_url": REPO_URL, "repo_ref": REPO_REF, "has_git": has_git,
             "local_version": local_version, "local_sha": local_sha,
             "remote_version": remote_version, "remote_sha": remote_sha, "remote_commit": remote_commit,
