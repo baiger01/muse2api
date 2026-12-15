@@ -1,6 +1,6 @@
 FROM python:3.11-slim-bookworm
 
-# muse2api（协议版）：纯协议直连 muse.ai，无需 Chromium / CDP / 浏览器扩展
+# muse2api
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     MUSE2API_HOME=/app \

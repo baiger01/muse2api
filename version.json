@@ -3,15 +3,17 @@
   "updated_at": "2026-12-15",
   "repo": "https://github.com/baiger01/muse2api",
   "highlights": [
-    "2.0.0 协议版：移除 Chromium/CDP 浏览器引擎，改为纯协议直连 muse.ai Noise 网关（Noise_XX_25519_AESGCM_SHA256 握手 + HTTP-over-Noise 隧道 + zstd 正文），无需无头浏览器与浏览器扩展，一个账号只需一条加密 WebSocket。",
-    "新增纯 HTTP 账号体系：卡密批量登录（邮箱----密码----2FA密钥，密码 #PWD_BROWSER:5 加密 + TOTP，遇 30s 窗口重放自动换窗重跑）、邮箱验证码登录、额度读取（Next.js server action）、邀请码兑换（/api/hatch/invite-code/redeem）；导入后自动测试会话并刷新额度。",
-    "新增批量视频接口 POST /v1/videos/batch（多条提示词 × 每条 N 个视频）+ GET /v1/videos/batch/{id} 进度轮询 + GET /v1/videos/batches，复用并发队列与账号池 LRU 轮转；每次登录/会话/额度流程随机化 UA + Client Hints + Accept-Language 指纹隔离。",
-    "管理台全面重写（Ink & Mint 深色配色、三 Tab 账号导入、精简操作菜单、持久关闭通知）；修复视频生成分两条消息导致 found=0、卡密登录 TOTP 重放误报 confirm-password 400 等问题；修复 /admin 测试在协议引擎下不校验会话的问题（GET /api/session 真校验）。"
+    "2.0.0：新增纯 HTTP 账号管理——卡密批量登录（邮箱----密码----2FA密钥，密码加密 + TOTP 二次验证，遇 30 秒窗口重放自动换窗重试）、邮箱验证码登录、额度读取、邀请码兑换；导入后自动测试会话并刷新额度。",
+    "新增批量视频接口 POST /v1/videos/batch（多条提示词 × 每条 N 个视频）+ GET /v1/videos/batch/{id} 进度轮询 + GET /v1/videos/batches，任务复用全局并发队列与账号池 LRU 轮转。",
+    "账号会话、登录与额度请求支持每次流程随机化的 UA / Client Hints / Accept-Language 指纹；支持账号独立 HTTP / SOCKS5 代理。",
+    "管理台全面更新：Ink & Mint 深色配色、三 Tab 账号导入、精简操作菜单；任务记录、媒体库（视频缩略图）、在线接口调试（含生图 / 生视频 / 批量视频窗口）与一键保活。",
+    "修复视频生成请求分两条消息返回时未收集到结果、卡密登录 TOTP 重放时误报密码错误、账号测试未真正校验会话等问题。"
   ],
   "highlights_en": [
-    "2.0.0 Protocol Edition: replaced the Chromium/CDP browser engine with a pure protocol client that connects directly to muse.ai's Noise gateway (Noise_XX_25519_AESGCM_SHA256 handshake, HTTP-over-Noise tunnel, zstd bodies). No headless browser, CDP, extension or userscript required — one account is one encrypted WebSocket.",
-    "Pure-HTTP account management: batch card login (email----password----2FA secret, #PWD_BROWSER:5 password encryption + TOTP with automatic next-window retry), email OTP login, quota reading via Next.js server action, invite-code redemption; auto-test after import validates the session and refreshes quota.",
-    "New batch video API: POST /v1/videos/batch (multiple prompts × N videos each), GET /v1/videos/batch/{id} progress polling and GET /v1/videos/batches; runs on the existing concurrency queue and LRU account pool. Per-flow randomized UA / Client Hints / Accept-Language fingerprint isolation.",
-    "Admin console redesigned (Ink & Mint dark theme, tabbed account import, streamlined row actions, persistent notice dismissal); fixes video turns split across two messages (found=0), misleading card-login confirm-password 400 after TOTP replay, and makes /admin account tests really validate the session over HTTP."
+    "2.0.0: pure-HTTP account management — batch card login (email----password----2FA secret with password encryption + TOTP and automatic next-window retry), email OTP login, quota reading and invite-code redemption; auto-test after import validates the session and refreshes quota.",
+    "New batch video API: POST /v1/videos/batch (multiple prompts × N videos each), GET /v1/videos/batch/{id} progress polling and GET /v1/videos/batches; tasks share the global concurrency queue and LRU account pool.",
+    "Per-flow randomized UA / Client Hints / Accept-Language fingerprint for login, session and quota requests; per-account HTTP / SOCKS5 proxies.",
+    "Admin console refresh: Ink & Mint dark theme, tabbed account import, streamlined row actions, video thumbnails, online API playground (with batch video window) and one-click keep-alive.",
+    "Fixes: video turns split across two messages, misleading card-login confirm-password 400 after TOTP replay, and account tests that did not actually validate the session."
   ]
 }

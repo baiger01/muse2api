@@ -14,8 +14,8 @@ function setLang(v){
 const I18N_EN = {
   "账号导入": "Import Accounts",
   "引擎": "Engine",
-  "muse.ai 协议版 · OpenAI 兼容 API": "muse.ai Protocol Edition · OpenAI-compatible API",
-  "协议在线": "Protocol online",
+  "OpenAI 兼容 API · 账号池控制台": "OpenAI-compatible API · Account Pool Console",
+  "在线": "Online",
   "卡密批量登录": "Card batch login",
   "Cookie 导入": "Cookie import",
   "邮箱验证码": "Email OTP",

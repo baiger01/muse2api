@@ -6,7 +6,7 @@
       </div>
       <div>
         <h1>账号导入</h1>
-        <p class="page-sub">纯 HTTP 登录或手动 Cookie 导入，无需浏览器扩展与油猴脚本；导入成功后自动测试一次。</p>
+        <p class="page-sub">支持卡密批量登录、邮箱验证码登录与手动 Cookie 导入；导入成功后自动测试一次。</p>
       </div>
     </div>
 
@@ -14,7 +14,7 @@
       <h3>方式一：卡密批量登录 <span class="tag">推荐 · 纯 HTTP</span></h3>
       <div class="hint">
         每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>（16 位 base32 TOTP 密钥）。
-        纯 HTTP 登录（密码 <code>#PWD_BROWSER:5</code> 加密 + TOTP 二次验证），不读邮箱、不打开浏览器；
+        纯 HTTP 登录（密码 <code>#PWD_BROWSER:5</code> 加密 + TOTP 二次验证），直接完成登录并加入账号池；
         如果遇到 TOTP 30 秒窗口重放，会自动等待下一窗口重试整个流程。
       </div>
       <ol class="olsteps">

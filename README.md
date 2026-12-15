@@ -1,35 +1,45 @@
-# muse2api（协议版）
+# muse2api
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python Version" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/Protocol-Noise%20WebSocket-3ddc97" alt="Pure Protocol" />
   <img src="https://img.shields.io/badge/API-OpenAI%20Compatible-green" alt="OpenAI API Compatible" />
   <img src="https://img.shields.io/badge/License-MIT-orange" alt="License" />
 </p>
 
-把 **[muse.ai](https://muse.ai/)** 的对话、生图、生视频与账号体系封装为 **OpenAI 兼容 RESTful API** 的纯协议实现。
+将 **[muse.ai](https://muse.ai/)** 的对话、生图、生视频能力封装为 **OpenAI 兼容 RESTful API**，附带多账号池、任务队列、媒体库与 Web 管理台。
 
-与浏览器自动化方案不同，本分支**不需要 Chromium、不需要 CDP、不需要浏览器扩展或油猴脚本**：
+支持 `/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/images/generations`、`/v1/images/edits`、`/v1/videos`、`/v1/videos/batch`，以及卡密批量登录、邮箱验证码登录、额度查询、邀请码兑换、在线接口调试等功能。
 
-- **对话 / 生图 / 生视频**：直接连接 muse.ai 的 Noise 网关（`wss://hatch.metaaivm.com/v1/noise`），完成 `Noise_XX_25519_AESGCM_SHA256` 握手后，在 HTTP-over-Noise 隧道中收发 `/chat/stream`、`/chat/subscribe`、`/fs/raw` 等接口，正文自动 zstd 解压，NDJSON 事件流实时解析。
-- **登录**：纯 HTTP 走 muse.ai native auth 流程（`restart → send-otp → confirm-password → two-factor`），支持邮箱验证码登录与成品号卡密批量登录（`邮箱----密码----2FA密钥`，密码 `#PWD_BROWSER:5` 加密 + TOTP），无需读取邮箱。
-- **额度 / 邀请码**：直接调用 Next.js server action 读取订阅与词元余额，调用 `/api/hatch/invite-code/redeem` 兑换邀请码。
-- **指纹隔离**：每个请求流程随机抽取自洽的浏览器身份（UA + `sec-ch-ua*` + `Accept-Language`），账号之间不共享同一套指纹。
+---
 
-没有无头浏览器、没有 700MB 标签页、没有扩展：**一个账号 = 一条加密 WebSocket**。
+## 页面预览
 
-> 本项目 fork 自 **[czg86389-hub/muse2api](https://github.com/czg86389-hub/muse2api)**（MIT），保留其 OpenAI 兼容接口与管理台框架，并将引擎重写为纯协议实现；新增卡密批量登录、邮箱验证码登录、额度/邀请码、指纹随机化、批量视频 API、自动测试与全新管理台。
+### 账号池与账号导入
+
+![账号池](docs/screenshots/accounts.jpg)
+
+### 在线接口测试与批量视频
+
+![接口测试与批量视频](docs/screenshots/playground.jpg)
+
+### 任务记录
+
+![任务记录](docs/screenshots/tasks.jpg)
+
+### 媒体库
+
+![媒体库](docs/screenshots/media.jpg)
 
 ---
 
 ## ✨ 核心特性
 
-- 💬 **OpenAI / Anthropic 兼容对话**
+- 💬 **对话接口**
   - `POST /v1/chat/completions`：同步与 SSE 流式输出，支持多轮上下文、`system` 提示词与 `image_url` 多模态看图。
-  - `POST /v1/responses`：兼容新版 Codex 等客户端（文本/多模态输入）。
-  - `POST /v1/messages`：Anthropic Messages 风格（`x-api-key` 鉴权，文本对话；不支持工具调用）。
-  - 模型别名自动映射：`gpt-4o`、`gpt-5`、`claude-sonnet-4`、`deepseek-chat` 等自动路由到 Muse 对应能力。
+  - `POST /v1/responses`：兼容新版 Codex 等客户端。
+  - `POST /v1/messages`：Anthropic Messages 风格（`x-api-key` 鉴权，文本对话）。
+  - 模型别名自动映射：`gpt-4o`、`gpt-5`、`claude-sonnet-4`、`deepseek-chat` 等自动路由到对应能力。
 
 - 🎨 **生图与图像编辑**
   - `POST /v1/images/generations`（文生图）、`POST /v1/images/edits`（参考图改图）。
@@ -39,25 +49,23 @@
 
 - 🎬 **文生视频 / 图生视频 / 批量视频**
   - `POST /v1/videos` 创建异步任务，`GET /v1/videos/{task_id}` 轮询，`GET /v1/videos/{task_id}/content` 直接取片。
-  - 支持参考图（首帧 / 风格参考）、9:16 / 16:9 画幅与时长提示。
-  - **`POST /v1/videos/batch`**：一次提交多条提示词 × 每条 N 个视频；每个（提示词 × 序号）是独立任务，统一进入并发队列、由账号池自动轮转分配账号。
+  - 支持参考图、9:16 / 16:9 画幅与时长提示。
+  - **`POST /v1/videos/batch`**：一次提交多条提示词 × 每条 N 个视频；每个（提示词 × 序号）是独立任务，统一进入并发队列并由账号池自动轮转分配账号。
   - `GET /v1/videos/batch/{batch_id}` 查看整批进度与逐条结果；`GET /v1/videos/batches` 查看最近批次。
 
-- 👤 **账号体系（纯 HTTP，无浏览器）**
-  - **卡密批量登录**：`POST /admin/accounts/card/import`，每行 `邮箱----密码----2FA密钥`；自动走密码加密 + TOTP 二次验证，并处理 TOTP 30 秒窗口重放（自动换窗重试整个流程）。
+- 👤 **账号体系**
+  - **卡密批量登录**：`POST /admin/accounts/card/import`，每行 `邮箱----密码----2FA密钥`；自动完成密码 + TOTP 二次验证，遇到 30 秒窗口重放自动换窗重试。
   - **邮箱验证码登录**：`POST /admin/accounts/otp/send` → `POST /admin/accounts/otp/verify`。
   - **Cookie 导入**：`POST /admin/accounts`，支持单条与批量 `标签 | cookie串`。
-  - 导入成功后管理台会自动触发一次「测试」：通过 `/api/session` 校验会话有效性并刷新额度。
+  - 导入成功后管理台自动触发一次「测试」：调用 `/api/session` 校验会话有效性并刷新额度。
   - **额度读取**：`POST /admin/accounts/{aid}/quota`（周限额使用率 + 额外词元余额）。
   - **邀请码兑换**：`POST /admin/accounts/{aid}/invite/redeem`。
-  - **账号独立代理**：每个账号可配置 HTTP / SOCKS5 代理与认证，请求失败不会静默回退直连。
+  - **账号独立代理**：每个账号可配置 HTTP / SOCKS5 代理与认证。
   - **多账号池**：并发信号量（`MUSE2API_CONCURRENCY`）、独立排队超时、LRU 公平轮转、任务级故障转移/重试、后台保活。
 
-- 🖥️ **全新管理台（`/admin`）**
-  - Ink & Mint 深色配色，统一卡片 / 表格 / 表单 / 徽章风格。
-  - 账号池：三 Tab 导入（卡密批量登录 / Cookie 导入 / 邮箱验证码）、额度 / 有效期徽章、一键测试 / 保活 / 邀请码 / 代理设置。
-  - 任务记录、媒体库（视频缩略图）、接口测试（生图 / 生视频 / 批量视频窗口）。
-  - 接入文档与系统设置（API Key、BASE URL、排队超时）。
+- 🖥️ **Web 管理台（`/admin`）**
+  - 账号池：三 Tab 导入（卡密批量登录 / Cookie 导入 / 邮箱验证码）、额度与有效期徽章、一键测试 / 保活 / 邀请码 / 代理设置。
+  - 任务记录、媒体库（视频缩略图）、接口测试（生图 / 生视频 / 批量视频窗口）、接入文档、系统设置。
 
 ---
 
@@ -67,7 +75,6 @@
 
 - Python **3.10+**
 - `ffmpeg`（可选，视频缩略图需要）
-- 不需要 Chromium / Chrome / Edge
 
 ### 本地运行
 
@@ -106,10 +113,9 @@ docker compose up -d --build
 
 进入管理台 **账号池 → 添加账号**：
 
-1. **卡密批量登录（推荐）**
+1. **卡密批量登录**
    - 粘贴每行一个卡密：`邮箱----密码----2FA密钥`（16 位 base32 TOTP 密钥）。
-   - 纯 HTTP 登录，不读邮箱、不打开浏览器；批量逐行执行并显示进度。
-   - 每成功一个账号，自动执行一次会话校验 + 额度刷新。
+   - 批量逐行执行并显示进度；每成功一个账号，自动执行一次会话校验 + 额度刷新。
 2. **邮箱验证码登录**
    - 输入邮箱 → 发送验证码 → 填入邮件中的 6 位验证码 → 登录并添加（自动测试）。
 3. **Cookie 导入**
@@ -230,7 +236,7 @@ curl -X POST "http://127.0.0.1:18610/v1/videos/batch" \
 - `prompts` 也可以是每行一个提示词的多行文本；`count` 是每个提示词生成数量（默认 1，上限可用 `MUSE2API_BATCH_MAX_COUNT` 调整，默认 20）。
 - 也支持 `items: [{"prompt": "...", "count": 2, "images": [...]}]` 逐条覆盖参数，或 `n` / `videos_per_prompt` 别名。
 - 返回 `batch_id` 与 `tasks[]`；轮询 `GET /v1/videos/batch/{batch_id}` 获取整批状态（`queued / processing / completed / partial / failed`）、各状态计数、`urls` 及每个任务的 `status / progress / url / error`。
-- 所有任务共用现有并发队列与账号池轮转（不额外并发）。
+- 所有任务共用现有并发队列与账号池轮转。
 
 ### Python（OpenAI SDK）
 
@@ -268,15 +274,13 @@ print(img.data[0].url)
 | `MUSE2API_BATCH_MAX_TASKS` | `200` | 单次批量视频请求的最大任务数 |
 | `MUSE2API_VIDEO_HEDGE` | `1` | 上游过载时是否启用双账号并行竞速（视频） |
 | `MUSE2API_QUOTA_ACTION_ID` | 内置 | 额度查询的 Next.js server action hash（muse.ai 发版变化时覆盖） |
-| `MUSE2API_REF_IMAGE_LOCAL_FILES` | `0` | 是否允许 API 引用服务器本地图片路径（单用户部署才开） |
+| `MUSE2API_REF_IMAGE_LOCAL_FILES` | `0` | 是否允许 API 引用服务器本地图片路径 |
 | `MUSE2API_REF_IMAGE_PRIVATE_FETCH` | `0` | 是否允许下载内网 URL 作为参考图 |
 | `MUSE2API_ESTIMATE_USAGE` | `0` | 对话 `usage` 是否按字符估算 |
 | `MUSE2API_MEDIA_RETENTION_DAYS` | `0` | 生成媒体保留天数（0=永久） |
 | `MUSE2API_DOWNLOAD_TEMP_TTL` | `7200` | 临时下载目录保留秒数 |
 | `MUSE2API_REPOSITORY` / `MUSE2API_REPO_REF` | `baiger01/muse2api` / `main` | 管理台在线更新指向的仓库与分支 |
 | `MUSE2API_MANAGED_DEPLOYMENT` | `0` | 镜像托管部署时禁用页面内在线升级 |
-
-> 旧的 Chromium / CDP 相关变量（`MUSE2API_CHROMIUM`、`MUSE2API_CDP_PORT` 等）在协议版中不再使用，保留仅为兼容配置文件。
 
 ---
 
@@ -285,27 +289,28 @@ print(img.data[0].url)
 | 文件 | 说明 |
 |---|---|
 | `app.py` | FastAPI 服务：OpenAI 兼容接口、管理接口、账号/任务/媒体/更新逻辑 |
-| `proto_client.py` | Noise_XX 握手、AES-GCM 传输帧、HTTP-over-Noise 隧道、zstd 流式解压 |
-| `engine_proto.py` | 协议引擎 `ProtoEngine`：会话打开、对话流、生图/生视频、额度、会话校验 |
-| `fingerprint.py` | 每次流程随机化的 UA / `sec-ch-ua*` / `Accept-Language` 浏览器身份 |
-| `store.py` | 账号池、任务、批量记录的 JSON 持久化（忽略在 `.gitignore`） |
+| `proto_client.py` | muse.ai 网关客户端（Noise 握手 / 加密帧 / HTTP-over-tunnel / zstd） |
+| `engine_proto.py` | 引擎实现：会话、对话流、生图、生视频、额度、会话校验 |
+| `fingerprint.py` | 每次流程随机化的 UA / `sec-ch-ua*` / `Accept-Language` 身份 |
+| `store.py` | 账号池、任务、批量记录的 JSON 持久化 |
 | `config.py` | 配置与环境变量加载 |
 | `thumbnails.py` | 视频缩略图（FFmpeg） |
 | `admin.html` | 管理台（由 `tools/build_admin.py` 从 `web/` 构建） |
 | `web/` | 管理台源码：`index.html` + `styles/` + `js/` + `partials/` |
 | `tests/` | 单元/集成测试 |
 | `tools/` | 辅助工具：`build_admin.py`、Cookie 脚本、构建与验证脚本 |
+| `docs/screenshots/` | 管理台页面截图 |
 
 ---
 
 ## 📝 说明与限制
 
-- **Muse 视频**：单条片段约 10 秒且时长不可精确控制；一条消息最多生成 6 条。批量视频接口把每个（提示词 × 序号）拆成独立会话任务，因此不受单条消息 6 条限制。
-- **TOTP 重放保护**：同一 30 秒窗口内提交相同 TOTP 会被拒；卡密登录遇到时自动等待下一窗口并重试整个登录流程（不会重复提交混淆报错）。
+- **视频生成**：单条片段约 10 秒且时长不可精确控制；一条消息最多生成 6 条。批量视频接口把每个（提示词 × 序号）拆成独立任务，不受单条消息 6 条限制。
+- **TOTP 重放保护**：同一 30 秒窗口内提交相同 TOTP 会被拒；卡密登录遇到时自动等待下一窗口并重试整个登录流程。
 - **额度查询**：依赖 muse.ai 前端构建中的 Next.js server action ID；上游发版后若失效，可通过 `MUSE2API_QUOTA_ACTION_ID` 覆盖。
-- **模型名**：`model` 字段仅用于兼容下游客户端，实际能力由接口路径 + Muse 自动路由决定。
+- **模型名**：`model` 字段仅用于兼容下游客户端，实际能力由接口路径与 Muse 路由决定。
 - **不支持工具调用**：`/v1/messages`、`/v1/responses` 为文本/多模态兼容层，不执行 tool calls；`/v1/responses` 的 `usage` 默认恒为 0。
-- **上游变更风险**：协议细节（握手、接口字段、额度 action、邀请码接口）依赖 muse.ai 当前实现，上游改版可能导致需要更新；请留意仓库更新。
+- **上游变更风险**：接口字段依赖 muse.ai 当前实现，上游改版时可能需要更新。
 - **合规**：本项目为个人学习与研究用途的非官方实现，与 Meta / muse.ai 无关；使用产生的账号、额度与合规风险由使用者自行承担，请遵守目标服务条款。
 
 ---
@@ -314,4 +319,4 @@ print(img.data[0].url)
 
 [MIT](LICENSE)
 
-本协议版 fork 基于 [czg86389-hub/muse2api](https://github.com/czg86389-hub/muse2api)（MIT License）改写引擎与界面，感谢原项目及其贡献者。
+基于 [czg86389-hub/muse2api](https://github.com/czg86389-hub/muse2api)（MIT License）修改与扩展，感谢原项目及其贡献者。

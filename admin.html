@@ -626,7 +626,7 @@
 <header>
   <div class="hwrap">
     <div class="logo">
-      <span class="dot"></span>muse2api <small>muse.ai 协议版 · OpenAI 兼容 API</small>
+      <span class="dot"></span>muse2api <small>OpenAI 兼容 API · 账号池控制台</small>
       <a href="https://github.com/baiger01/muse2api" target="_blank" id="repoHomeLink" class="pill" style="margin-left:10px;text-decoration:none;color:var(--text);border-color:var(--line2);cursor:pointer" title="打开 GitHub 开源仓库 (https://github.com/baiger01/muse2api)">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" style="vertical-align:-2px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>
         <b>GitHub 仓库</b>
@@ -805,7 +805,7 @@
       <!-- 方式一：卡密批量登录 -->
       <div class="add-pane active" id="addPaneCard">
         <div class="hint">
-          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。纯 HTTP 登录（密码 + TOTP），无需浏览器；导入成功后会自动触发一次账号测试。
+          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。自动完成密码 + TOTP 登录；导入成功后会自动触发一次账号测试。
         </div>
         <div class="add-acc-cookie">
           <label>卡密列表（每行：邮箱----密码----2FA密钥）</label>
@@ -846,7 +846,7 @@
       <!-- 方式三：邮箱验证码 -->
       <div class="add-pane" id="addPaneOtp">
         <div class="hint">
-          邮箱验证码登录（纯 HTTP，无需浏览器 / 扩展）— 输入邮箱收验证码，登录成功后自动加入账号池并自动测试一次。
+          邮箱验证码登录 — 输入邮箱接收验证码，登录成功后自动加入账号池并自动测试一次。
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
           <div>
@@ -876,7 +876,7 @@
           <button class="secondary" id="btnKeepaliveAll" onclick="keepaliveAll()" style="font-size:12px;padding:6px 14px">⚡ 一键保活所有账号</button>
         </div>
       </div>
-      <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」通过协议接口 <code>/api/session</code> 校验会话有效性并刷新额度。</div>
+      <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」调用 <code>/api/session</code> 校验会话有效性并刷新额度。</div>
       <div class="tblwrap"><table>
         <thead><tr>
           <th>标签</th><th>账号 ID</th><th>状态</th><th>有效期</th><th>额度</th><th data-i18n="col-enabled">启用</th><th>Cookie</th>
@@ -895,7 +895,7 @@
       </div>
       <div>
         <h1>账号导入</h1>
-        <p class="page-sub">纯 HTTP 登录或手动 Cookie 导入，无需浏览器扩展与油猴脚本；导入成功后自动测试一次。</p>
+        <p class="page-sub">支持卡密批量登录、邮箱验证码登录与手动 Cookie 导入；导入成功后自动测试一次。</p>
       </div>
     </div>
 
@@ -903,7 +903,7 @@
       <h3>方式一：卡密批量登录 <span class="tag">推荐 · 纯 HTTP</span></h3>
       <div class="hint">
         每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>（16 位 base32 TOTP 密钥）。
-        纯 HTTP 登录（密码 <code>#PWD_BROWSER:5</code> 加密 + TOTP 二次验证），不读邮箱、不打开浏览器；
+        纯 HTTP 登录（密码 <code>#PWD_BROWSER:5</code> 加密 + TOTP 二次验证），直接完成登录并加入账号池；
         如果遇到 TOTP 30 秒窗口重放，会自动等待下一窗口重试整个流程。
       </div>
       <ol class="olsteps">
@@ -1493,8 +1493,8 @@ function setLang(v){
 const I18N_EN = {
   "账号导入": "Import Accounts",
   "引擎": "Engine",
-  "muse.ai 协议版 · OpenAI 兼容 API": "muse.ai Protocol Edition · OpenAI-compatible API",
-  "协议在线": "Protocol online",
+  "OpenAI 兼容 API · 账号池控制台": "OpenAI-compatible API · Account Pool Console",
+  "在线": "Online",
   "卡密批量登录": "Card batch login",
   "Cookie 导入": "Cookie import",
   "邮箱验证码": "Email OTP",
@@ -3616,7 +3616,7 @@ async function loadStatus(){
     $('pSvc').className = 'pill on';
     $('pSvc').innerHTML = '<span class="led"></span>服务 <b>正常</b>';
     $('pBr').className = 'pill on';
-    $('pBr').innerHTML = `<span class="led"></span>引擎 <b>协议在线</b>`;
+    $('pBr').innerHTML = `<span class="led"></span>引擎 <b>在线</b>`;
     $('sMedia').textContent = d.media_count ?? 0;
     if (d.base_url){ $('dBase').textContent = d.base_url; $('inBase').value = d.base_url; }
   }catch(e){

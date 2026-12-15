@@ -62,7 +62,7 @@
       <!-- 方式一：卡密批量登录 -->
       <div class="add-pane active" id="addPaneCard">
         <div class="hint">
-          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。纯 HTTP 登录（密码 + TOTP），无需浏览器；导入成功后会自动触发一次账号测试。
+          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。自动完成密码 + TOTP 登录；导入成功后会自动触发一次账号测试。
         </div>
         <div class="add-acc-cookie">
           <label>卡密列表（每行：邮箱----密码----2FA密钥）</label>
@@ -103,7 +103,7 @@
       <!-- 方式三：邮箱验证码 -->
       <div class="add-pane" id="addPaneOtp">
         <div class="hint">
-          邮箱验证码登录（纯 HTTP，无需浏览器 / 扩展）— 输入邮箱收验证码，登录成功后自动加入账号池并自动测试一次。
+          邮箱验证码登录 — 输入邮箱接收验证码，登录成功后自动加入账号池并自动测试一次。
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
           <div>
@@ -133,7 +133,7 @@
           <button class="secondary" id="btnKeepaliveAll" onclick="keepaliveAll()" style="font-size:12px;padding:6px 14px">⚡ 一键保活所有账号</button>
         </div>
       </div>
-      <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」通过协议接口 <code>/api/session</code> 校验会话有效性并刷新额度。</div>
+      <div class="hint" data-i18n="keepalive-hint">系统已开启<b>后台每 15 分钟双层静默保活（48h VM 续租 + One-Tap 30d/90d 自动免密续签）</b>与<b>多账号公平轮转（LRU）</b>；「测试」调用 <code>/api/session</code> 校验会话有效性并刷新额度。</div>
       <div class="tblwrap"><table>
         <thead><tr>
           <th>标签</th><th>账号 ID</th><th>状态</th><th>有效期</th><th>额度</th><th data-i18n="col-enabled">启用</th><th>Cookie</th>
