@@ -737,6 +737,10 @@ class CardImportRequest(BaseModel):
     cards: str
 
 
+class InviteRedeemRequest(BaseModel):
+    code: str
+
+
 
 
 # ------------------------- 提示词构造 -------------------------
@@ -2775,6 +2779,51 @@ def _muse_password_login(email: str, password: str, totp_secret: str):
     if not cookies.get("hatch_sess"):
         raise RuntimeError("登录未返回 hatch_sess")
     return cookies, expires
+
+
+@app.post("/admin/accounts/{aid}/invite/redeem")
+def invite_redeem(aid: str, req: InviteRedeemRequest, _=Depends(auth)):
+    """用该账号兑现一个邀请码：POST /api/hatch/invite-code/redeem {code, supportsRedemptionStatus}."""
+    acc = store.get_account(aid)
+    if not acc:
+        raise HTTPException(404, "账号不存在")
+    cookies = acc.get("cookies") or {}
+    if not cookies:
+        raise HTTPException(400, "该账号没有 cookie")
+    code = (req.code or "").strip()
+    if not code:
+        raise HTTPException(400, "请输入邀请码")
+    import requests
+    hdrs = {
+        **random_browser_headers(),
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+        "Origin": "https://muse.ai",
+        "Referer": "https://muse.ai/",
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+        "Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items() if v),
+    }
+    proxy = acc.get("proxy")
+    try:
+        with request_proxy_context(proxy) as po:
+            r = requests.post("https://muse.ai/api/hatch/invite-code/redeem", headers=hdrs,
+                              json={"code": code, "supportsRedemptionStatus": True}, timeout=20, **po)
+    except requests.RequestException as exc:
+        if proxy:
+            raise HTTPException(502, f"账号代理请求失败 ({type(exc).__name__})") from None
+        raise HTTPException(502, f"访问 muse.ai 失败 ({type(exc).__name__})") from None
+    try:
+        body = r.json() or {}
+    except ValueError:
+        body = {}
+    if r.status_code == 401:
+        raise HTTPException(401, "该账号会话已失效 (HTTP 401)")
+    reason = body.get("reason") or body.get("error") or (r.text[:160] if r.text else "")
+    if not r.ok or body.get("success") is False:
+        raise HTTPException(400, f"邀请码兑换失败：{reason or ('HTTP ' + str(r.status_code))}")
+    return {"ok": True, "result": body}
 
 
 @app.post("/admin/accounts/card/import")

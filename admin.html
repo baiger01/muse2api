@@ -2626,6 +2626,7 @@ async function loadPool(){
           <button class="ghost mini act-btn" onclick="testAcc('${a.id}')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>测试</span></button>
           <button class="ghost mini act-btn" onclick="keepaliveOne('${a.id}')" title="静默刷新会话令牌与有效期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>保活</span></button>
           <button class="ghost mini act-btn" onclick="queryQuota('${a.id}', this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>额度</span></button>
+          <button class="ghost mini act-btn" onclick="redeemInvite('${a.id}')" title="输入邀请码并兑现"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12v10H4V12"/><path d="M2 7h20v5H2z"/><path d="M12 22V7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg><span>邀请码</span></button>
           <div class="more-wrap">
             <button class="ghost mini more-trigger" type="button" aria-label="更多操作" aria-expanded="false" onclick="toggleRowMenu(event, this)">···</button>
             <div class="more-menu" role="menu">
@@ -2743,6 +2744,16 @@ async function cardImport(){
   if (ok + skipped > 0) $('cardBatch').value = '';
   cardImportBusy = false;
   if (btn) { btn.disabled = false; btn.textContent = '批量登录并导入'; }
+}
+
+async function redeemInvite(aid){
+  const code = prompt('输入要兑现的邀请码');
+  if (!code || !code.trim()) return;
+  try{
+    const r = await api(`/admin/accounts/${aid}/invite/redeem`, {method: 'POST', body: JSON.stringify({code: code.trim()})});
+    toast('✓ 邀请码兑换成功', 'ok');
+    queryQuota(aid);
+  }catch(e){ toast('兑换失败：' + e.message, 'bad'); }
 }
 
 async function testAcc(id){
