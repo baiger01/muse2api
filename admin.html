@@ -828,6 +828,21 @@
           </div>
         </div>
       </div>
+      <div class="hint" style="margin-top:16px">
+        <b>或者：邮箱验证码登录</b>（纯 HTTP，无需浏览器 / 扩展）— 输入邮箱收验证码，登录成功后自动加入账号池。
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+        <div>
+          <label>邮箱</label>
+          <input type="text" id="otpEmail" placeholder="name@example.com" autocomplete="off">
+        </div>
+        <button class="ghost" id="otpSendBtn" onclick="otpSend()">发送验证码</button>
+        <div>
+          <label>验证码</label>
+          <input type="text" id="otpCode" placeholder="6 位验证码" autocomplete="off" style="width:120px">
+        </div>
+        <button class="primary-lg" onclick="otpVerify()">登录并添加</button>
+      </div>
     </div>
 
     <div class="card">
@@ -2660,6 +2675,30 @@ async function addAccount(fromManual){
     ckEl.value = ''; labelEl.value = '';
     loadPool();
   }catch(e){ toast('导入失败：' + e.message, 'bad'); }
+}
+
+async function otpSend(){
+  const email = ($('otpEmail').value || '').trim();
+  if (!email) return toast('请先输入邮箱', 'warn');
+  const btn = $('otpSendBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '发送中…'; }
+  try{
+    await api('/admin/accounts/otp/send', {method:'POST', body: JSON.stringify({email})});
+    toast('验证码已发送，请查收邮箱', 'ok');
+  }catch(e){ toast('发送失败：' + e.message, 'bad'); }
+  finally{ if (btn) { btn.disabled = false; btn.textContent = '发送验证码'; } }
+}
+
+async function otpVerify(){
+  const email = ($('otpEmail').value || '').trim();
+  const code  = ($('otpCode').value || '').trim();
+  if (!email || !code) return toast('请输入邮箱和验证码', 'warn');
+  try{
+    const r = await api('/admin/accounts/otp/verify', {method:'POST', body: JSON.stringify({email, code})});
+    if (r.warning) toast(r.warning, 'warn'); else toast('✓ 登录成功，已加入账号池', 'ok');
+    $('otpCode').value = '';
+    loadPool();
+  }catch(e){ toast('登录失败：' + e.message, 'bad'); }
 }
 
 async function testAcc(id){

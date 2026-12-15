@@ -719,6 +719,21 @@ class ProxyTestRequest(BaseModel):
     proxy: AccountProxy
 
 
+class OtpSendRequest(BaseModel):
+    email: str
+
+
+class OtpVerifyRequest(BaseModel):
+    email: str
+    code: str
+    label: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    date_of_birth: str | None = None
+
+
+
+
 # ------------------------- 提示词构造 -------------------------
 def _image_value(value: Any) -> str | None:
     if isinstance(value, str):
@@ -2485,6 +2500,158 @@ def add_account(req: AccountRequest, _=Depends(auth)):
             "essential_missing": missing,
             "warning": (f"缺少核心 cookie：{', '.join(missing)}，该账号可能无法生成"
                         if missing else "")}
+
+
+# ------------------------- 邮箱验证码登录（纯 HTTP，无需浏览器） -------------------------
+_OTP_FLOWS: dict[str, dict] = {}
+_OTP_FLOW_TTL = 600
+
+
+def _otp_headers(csrf_token: str | None = None) -> dict:
+    h = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+        "Origin": "https://muse.ai",
+        "Referer": "https://muse.ai/login",
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+        "X-Hatch-Caa-Reg-Entry-Point": "login_home",
+    }
+    if csrf_token:
+        h["X-Hatch-CSRF-Token"] = csrf_token
+    return h
+
+
+def _otp_cleanup():
+    now = time.time()
+    for mail in [m for m, f in _OTP_FLOWS.items() if now - f["at"] > _OTP_FLOW_TTL]:
+        _OTP_FLOWS.pop(mail, None)
+
+
+@app.post("/admin/accounts/otp/send")
+def otp_send(req: OtpSendRequest, _=Depends(auth)):
+    email = req.email.strip().lower()
+    if not email or "@" not in email or len(email) > 320:
+        raise HTTPException(400, "邮箱格式不正确")
+    _otp_cleanup()
+    import requests
+    sess = requests.Session()
+    try:
+        r = sess.post("https://muse.ai/api/auth/native/restart", headers=_otp_headers(),
+                      data="{}", timeout=15, allow_redirects=False)
+        if r.status_code not in (200, 201):
+            raise HTTPException(502, f"native/restart 失败 (HTTP {r.status_code})")
+        try:
+            csrf = (r.json() or {}).get("csrf_token")
+        except ValueError:
+            csrf = None
+        if not csrf:
+            raise HTTPException(502, "native/restart 未返回 csrf_token")
+        r2 = sess.post("https://muse.ai/api/auth/native/send-otp",
+                       headers=_otp_headers(csrf),
+                       json={"contact_point": email, "region": "CN"},
+                       timeout=15, allow_redirects=False)
+        if r2.status_code not in (200, 201):
+            raise HTTPException(502, f"send-otp 失败 (HTTP {r2.status_code}): {r2.text[:200]}")
+    except requests.RequestException as exc:
+        raise HTTPException(502, f"访问 muse.ai 失败 ({type(exc).__name__})") from None
+    _OTP_FLOWS[email] = {"session": sess, "csrf": csrf, "at": time.time()}
+    return {"ok": True, "message": "验证码已发送"}
+
+
+@app.post("/admin/accounts/otp/verify")
+def otp_verify(req: OtpVerifyRequest, _=Depends(auth)):
+    email = req.email.strip().lower()
+    code = req.code.strip()
+    if not email or not code:
+        raise HTTPException(400, "需要邮箱和验证码")
+    _otp_cleanup()
+    flow = _OTP_FLOWS.get(email)
+    if not flow:
+        raise HTTPException(400, "请先点击发送验证码")
+    import requests
+    sess = flow["session"]
+    csrf = flow["csrf"]
+    hdr = _otp_headers(csrf)
+    try:
+        r = sess.post("https://muse.ai/api/auth/native/confirm-otp", headers=hdr,
+                      json={"otp_code": code, "remember_device": True,
+                            "supports_muse_link_transparency": True,
+                            "security_key_related_origins": True},
+                      timeout=20, allow_redirects=False)
+    except requests.RequestException as exc:
+        raise HTTPException(502, f"访问 muse.ai 失败 ({type(exc).__name__})") from None
+    ok = r.status_code in (200, 201, 204)
+    j = {}
+    if ok:
+        try:
+            j = r.json() or {}
+            if isinstance(j, dict) and (j.get("error") or j.get("ok") is False):
+                ok = False
+        except ValueError:
+            j = {}
+    if not ok:
+        raise HTTPException(400, f"验证码不正确或已过期 (HTTP {r.status_code})")
+
+    state = j.get("registration_state") if isinstance(j, dict) else None
+    if state == "two_factor_required":
+        raise HTTPException(400, "该账号需要二次验证 (2FA)，暂时无法纯 HTTP 登录")
+    if state == "account_selection_required":
+        raise HTTPException(400, "该邮箱关联多个账号，需要在官网选择账号后再试")
+
+    # 新注册（该邮箱还没有 Meta 账号）：confirm-otp 后还要补全姓名/生日/同意条款
+    if state in ("completion_required", "ntp_upsell"):
+        tos_version = ((j.get("tos") or {}).get("content_version")) if isinstance(j, dict) else None
+        body = {"date_of_birth": (req.date_of_birth or "1990-01-01").strip()}
+        if j.get("requires_name", True):
+            body["first_name"] = (req.first_name or "Muse").strip()
+            body["last_name"] = (req.last_name or "User").strip()
+        if tos_version:
+            body["tos_content_version"] = tos_version
+        try:
+            rr = sess.post("https://muse.ai/api/auth/native/register-completion", headers=hdr,
+                           json=body, timeout=20, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise HTTPException(502, f"访问 muse.ai 失败 ({type(exc).__name__})") from None
+        if rr.status_code not in (200, 201):
+            raise HTTPException(400, f"账号信息补全失败 (HTTP {rr.status_code}): {rr.text[:160]}")
+
+    # Best-effort post-login call (enables one-tap device binding for later renewals).
+    try:
+        sess.post("https://muse.ai/api/auth/save-account", headers=hdr, json={}, timeout=10,
+                  allow_redirects=False)
+    except Exception:
+        pass
+
+    cookies = {c.name: c.value for c in sess.cookies if c.value}
+    expires = {c.name: int(c.expires) for c in sess.cookies if c.value and c.expires}
+    if not cookies.get("hatch_sess"):
+        raise HTTPException(400, "登录未返回 hatch_sess，验证码可能未通过")
+
+    warnings: list[str] = []
+    # 新账号可能还没租到工作区 VM；试一次 lease-vm，失败（如安全 checkpoint）只提示不阻塞。
+    try:
+        lr = sess.post("https://muse.ai/api/hatch/lease-vm",
+                       headers={**hdr, "Content-Type": "application/json"},
+                       json={"vmType": "hatch_vm"}, timeout=30, allow_redirects=False)
+        if lr.status_code not in (200, 201):
+            if "checkpoint" in (lr.text or "").lower():
+                warnings.append("新账号需要先在浏览器里完成 Meta 安全验证 (checkpoint)，再回来执行租用/唤醒")
+            elif lr.status_code == 403:
+                warnings.append("lease-vm 被拒 (HTTP 403)")
+    except Exception:
+        pass
+
+    acc = store.add_account(cookies, req.label or email, cookies_exp=expires)
+    _OTP_FLOWS.pop(email, None)
+    missing = [n for n in ESSENTIAL_COOKIES if n not in cookies]
+    if missing:
+        warnings.append(f"缺少核心 cookie：{', '.join(missing)}")
+    return {"ok": True, "account": store.public_account(acc),
+            "cookie_count": len(cookies),
+            "warning": "；".join(warnings)}
 
 
 # One short-lived receipt per account; credentials are represented only by a hash.
