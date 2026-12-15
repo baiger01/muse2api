@@ -1,25 +1,37 @@
-"""muse2api — 把 Muse(muse.ai) 网页免费账号的对话/生图/生视频额度反代成 API。
+"""muse2api（协议版）— 把 muse.ai 的对话/生图/生视频能力封装成 OpenAI 兼容 API。
+
+纯协议实现：直接连接 muse.ai 的 Noise WebSocket 网关（无需 Chromium / CDP / 浏览器扩展），
+登录、额度与邀请码兑换全部走纯 HTTP native auth / Next.js server action 接口。
 
 OpenAI 兼容:
-  POST /v1/chat/completions          （文本 / 代码对话，支持 stream，可接 Codex）
-  POST /v1/images/generations
-  POST /v1/videos  +  GET /v1/videos/{task_id}
+  POST /v1/chat/completions          （文本/代码对话，支持 stream，可接 Codex）
+  POST /v1/responses                 （Responses API）
+  POST /v1/messages                  （Anthropic Messages，文本）
+  POST /v1/images/generations        （文生图）
+  POST /v1/images/edits              （图生图 / 参考图编辑）
+  POST /v1/images/tasks + GET /v1/images/tasks/{task_id}  （异步图片任务）
+  POST /v1/videos + GET /v1/videos/{task_id}              （异步视频任务）
+  POST /v1/videos/batch + GET /v1/videos/batch/{batch_id} （批量视频：提示词 × 数量）
   GET  /v1/models
   GET  /v1/media/{name}
 
-管理（前端账号池管理页面在 GET /）:
+管理（前端管理台在 GET / 与 /admin）:
   GET    /admin/status
   GET    /admin/accounts
   POST   /admin/accounts            （单条 / 批量文本 / 批量数组）
+  POST   /admin/accounts/card/import（卡密批量登录：邮箱----密码----2FA密钥）
+  POST   /admin/accounts/otp/send | /admin/accounts/otp/verify（邮箱验证码登录）
   PATCH  /admin/accounts/{id}       （改标签、启用/禁用）
   DELETE /admin/accounts/{id}
-  POST   /admin/accounts/{id}/test  （真实打开 muse.ai 验证会话是否有效）
-  POST   /admin/accounts/{id}/relogin
+  POST   /admin/accounts/{id}/test  （/api/session 校验会话有效并刷新额度）
+  POST   /admin/accounts/{id}/quota （读取额度）
+  POST   /admin/accounts/{id}/invite/redeem（兑现邀请码）
+  POST   /admin/accounts/{id}/relogin | /admin/accounts/{id}/keepalive
   GET    /admin/tasks               （任务记录）
   DELETE /admin/tasks/{id}  |  POST /admin/tasks/clear
   GET    /admin/media  |  POST /admin/media/delete  |  DELETE /admin/media/{name}
-  GET    /admin/extension           （浏览器扩展 zip，用来取 cookie）
-  GET    /admin/cookie-helper       （命令行取 cookie 脚本，进阶）
+  GET    /admin/extension           （旧版浏览器扩展 zip，协议版不再需要）
+  GET    /admin/cookie-helper       （旧版命令行取 cookie 脚本，可选）
 """
 from __future__ import annotations
 
@@ -3804,14 +3816,15 @@ def get_keepalive_status(_=Depends(auth)):
 
 
 # ------------------------- 仓库实时更新检测、通知与一键在线升级 -------------------------
-REPO_SLUG = os.environ.get("MUSE2API_REPOSITORY", "czg86389-hub/muse2api")
+REPO_SLUG = os.environ.get("MUSE2API_REPOSITORY", "baiger01/muse2api")
 if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO_SLUG):
     raise ValueError("Invalid MUSE2API_REPOSITORY")
 REPO_REF = os.environ.get("MUSE2API_REPO_REF", "main")
 REPO_URL = f"https://github.com/{REPO_SLUG}"
 MANAGED_DEPLOYMENT = os.environ.get("MUSE2API_MANAGED_DEPLOYMENT", "0") == "1"
 TRACKED_REPO_PATHS = [
-    "app.py", "engine.py", "store.py", "cdp.py", "config.py", "proxy.py",
+    "app.py", "engine.py", "engine_proto.py", "proto_client.py", "fingerprint.py",
+    "store.py", "cdp.py", "config.py", "proxy.py",
     "generation_timing.py", "thumbnails.py", "GENERATION_QUEUE.md", "VERSION_REPORTING.md",
     "admin.html", "README.md", "version.json", "requirements.txt",
     "Dockerfile", "docker-compose.yml", ".env.example", ".gitignore",
@@ -3867,7 +3880,7 @@ def _git(args: list[str], timeout: int = 30):
 
 
 def _ensure_git_repo(token: str = ""):
-    """确保 BASE_DIR 已初始化为绑定 czg86389-hub/muse2api 的 Git 仓库。"""
+    """确保 BASE_DIR 已初始化为绑定 REPO_SLUG（默认 baiger01/muse2api）的 Git 仓库。"""
     git_dir = os.path.join(BASE_DIR, ".git")
     remote_url = f"https://x-access-token:{token}@github.com/{REPO_SLUG}.git" if token else f"{REPO_URL}.git"
     if not os.path.isdir(git_dir):
@@ -3875,8 +3888,9 @@ def _ensure_git_repo(token: str = ""):
         _git(["remote", "add", "origin", remote_url])
     else:
         _git(["remote", "set-url", "origin", remote_url])
-    _git(["config", "user.name", "czg86389-hub"])
-    _git(["config", "user.email", "czg86389-hub@users.noreply.github.com"])
+    owner = REPO_SLUG.split("/", 1)[0]
+    _git(["config", "user.name", owner])
+    _git(["config", "user.email", f"{owner}@users.noreply.github.com"])
 
 
 def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict:

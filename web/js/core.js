@@ -121,7 +121,7 @@ function setCookieOpt(opt){
   document.querySelectorAll('.copt-meta[data-copt-meta]').forEach(m => {
     m.classList.toggle('active', m.dataset.coptMeta === opt);
   });
-  if (opt === 'cli' && $('inBase')) $('cmdText').textContent = buildCmd($('inBase').value);
+  if (opt === 'cli' && $('inBase') && $('cmdText')) $('cmdText').textContent = buildCmd($('inBase').value);
 }
 document.querySelectorAll('nav.tabs button').forEach(b => {
   b.onclick = () => {
@@ -132,7 +132,7 @@ document.querySelectorAll('nav.tabs button').forEach(b => {
     $('tab-' + b.dataset.t).classList.add('active');
     if (b.dataset.t === 'tasks') loadTasks();
     if (b.dataset.t === 'media') loadMedia();
-    if (b.dataset.t === 'cookie') $('cmdText').textContent = buildCmd($('inBase').value);
+    if (b.dataset.t === 'cookie' && $('cmdText')) $('cmdText').textContent = buildCmd($('inBase').value);
   };
 });
 (() => {
@@ -155,11 +155,11 @@ async function loadApikey(){
     $('inBase').value = d.base_url || (location.origin + '/v1');
     renderKey();
     fillExtFields(d.base_url);
-    $('cmdText').textContent = buildCmd(d.base_url);
+    if ($('cmdText')) $('cmdText').textContent = buildCmd(d.base_url);
   }catch(e){
     $('inBase').value = location.origin + '/v1';
     fillExtFields(location.origin);
-    $('cmdText').textContent = '（先在右上角填入 API Key，这里会生成完整命令）';
+    if ($('cmdText')) $('cmdText').textContent = '（先在右上角填入 API Key，这里会生成完整命令）';
   }
 }
 
@@ -228,7 +228,7 @@ async function rotateKey(){
     localStorage.setItem(KEY_STORE, KEY);
     $('key').value = KEY;
     keyShown = true; renderKey();
-    $('cmdText').textContent = buildCmd($('inBase').value);
+    if ($('cmdText')) $('cmdText').textContent = buildCmd($('inBase').value);
     toast('已生成新 Key 并立即生效，本页已自动更新', 'ok');
   }catch(e){ toast('生成失败：' + e.message, 'bad'); }
 }

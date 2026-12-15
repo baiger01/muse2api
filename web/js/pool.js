@@ -111,7 +111,7 @@ async function loadPool(){
     }
 
     if (!accounts.length){
-      $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。去「获取 Cookie」页签按三步导入一个</td></tr>';
+      $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。点击上方「添加账号」，用卡密批量登录 / 邮箱验证码 / Cookie 导入添加一个</td></tr>';
       return;
     }
     $('poolBody').innerHTML = accounts.map(a => {
@@ -457,7 +457,7 @@ async function keepaliveOne(id){
 async function keepaliveAll(){
   const btn = $('btnKeepaliveAll');
   if (btn) { btn.disabled = true; btn.innerText = '保活执行中…'; }
-  toast('正在唤醒无头浏览器，为账号池执行静默续期与保活…', 'warn');
+  toast('正在为账号池执行静默续期与保活…', 'warn');
   try{
     const r = await api('/admin/accounts/keepalive?force=true', {method:'POST'});
     if (r.status === 'busy') {
