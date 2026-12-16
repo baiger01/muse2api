@@ -171,35 +171,51 @@ engine.proxy_resolver = lambda aid: (store.get_account(aid) or {}).get("proxy")
 
 class ConcurrencyLock:
     """多账号并发调度锁。
-    由 CFG.max_concurrency 限制最大并发槽位；
+
+    并发上限可以由固定值或动态 provider 提供（auto 模式 = 当前可用账号数），
     同时提供与标准 Lock 兼容的 acquire / release / locked 接口，
     确保向下兼容历史单锁断言与管理端操作。"""
-    def __init__(self, limit: int = 2):
-        self.limit = max(1, limit)
-        self._sem = threading.Semaphore(self.limit)
-        self._count_lock = threading.Lock()
+    def __init__(self, limit: int = 2, limit_provider=None):
+        self._fixed_limit = max(1, limit or 1)
+        self._limit_provider = limit_provider
         self._active_count = 0
+        self._cond = threading.Condition()
+
+    @property
+    def limit(self) -> int:
+        if self._limit_provider is not None:
+            try:
+                return max(1, int(self._limit_provider()))
+            except Exception:
+                return 1
+        return self._fixed_limit
 
     def acquire(self, blocking: bool = True, timeout: float | None = -1) -> bool:
         if timeout is None:
             timeout = -1
-        if timeout < 0:
-            ok = self._sem.acquire(blocking=blocking)
-        else:
-            ok = self._sem.acquire(blocking=blocking, timeout=timeout)
-        if ok:
-            with self._count_lock:
-                self._active_count += 1
-        return ok
+        deadline = None if timeout < 0 else time.monotonic() + timeout
+        with self._cond:
+            while self._active_count >= self.limit:
+                if not blocking:
+                    return False
+                if deadline is None:
+                    self._cond.wait(0.5)
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    self._cond.wait(min(remaining, 0.5))
+            self._active_count += 1
+            return True
 
     def release(self):
-        with self._count_lock:
+        with self._cond:
             if self._active_count > 0:
                 self._active_count -= 1
-        self._sem.release()
+            self._cond.notify_all()
 
     def locked(self) -> bool:
-        with self._count_lock:
+        with self._cond:
             return self._active_count > 0
 
     def __enter__(self):
@@ -261,7 +277,18 @@ class AccountPoolManager:
             self.cond.notify_all()
 
 
-GEN_LOCK = ConcurrencyLock(limit=CFG.max_concurrency)
+def _available_account_concurrency() -> int:
+    """auto 并发上限：与当前可用的已启用账号数一致（每账号同时只跑一个任务）。"""
+    try:
+        n = sum(1 for a in store.accounts if a.get("enabled", True) and a.get("cookies"))
+    except Exception:
+        n = 0
+    return max(1, n)
+
+
+GEN_LOCK = ConcurrencyLock(
+    limit=CFG.max_concurrency or 1,
+    limit_provider=None if CFG.max_concurrency else _available_account_concurrency)
 ACCOUNT_POOL = AccountPoolManager(store)
 IMAGE_TASK_LOCK = threading.Lock()
 QUEUE_POLICY = QueuePolicy(os.path.join(CFG.data_dir, "generation-queue.json"))
@@ -2733,6 +2760,7 @@ def admin_status(_=Depends(auth)):
         "config": {"site": CFG.site_url, "cdp_port": CFG.cdp_port,
                    "image_timeout": CFG.image_timeout,
                    "video_timeout": CFG.video_timeout,
+                   "concurrency": GEN_LOCK.limit,
                    "host": CFG.host, "port": CFG.port,
                    "public_base": base},
     }

@@ -267,7 +267,7 @@ print(img.data[0].url)
 | `MUSE2API_AUTH_DISABLED` | `0` | 设为 `1` 关闭 API Key 校验（仅建议本机 127.0.0.1 使用） |
 | `MUSE2API_HOST` / `MUSE2API_PORT` | `0.0.0.0` / `18610` | 监听地址与端口 |
 | `MUSE2API_PUBLIC_BASE` | 空 | 对外公开地址（拼接媒体 URL） |
-| `MUSE2API_CONCURRENCY` | `2` | 全局最大并发生成任务数 |
+| `MUSE2API_CONCURRENCY` | `auto` | 最大并发生成任务数；默认按可用账号数自动（每账号同时 1 个任务），可填正整数固定上限 |
 | `MUSE2API_IMAGE_TIMEOUT` | `240` | 图片生成时限（秒，不含排队） |
 | `MUSE2API_VIDEO_TIMEOUT` | `600` | 视频生成时限（秒，不含排队） |
 | `MUSE2API_CHAT_TIMEOUT` | `300` | 对话流时限（秒） |

@@ -36,6 +36,17 @@ def _env(key: str, default: str) -> str:
     return os.environ.get(key, default)
 
 
+def _parse_concurrency(value: str) -> int:
+    """0 / auto / 空 = 按可用账号数自动并发；正整数 = 固定并发上限。"""
+    raw = (value or "").strip().lower()
+    if raw in ("", "auto", "0"):
+        return 0
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 0
+
+
 def _detect_chromium() -> str:
     """优先使用 MUSE2API_CHROMIUM；若未设置或路径不存在，则自动探测系统已安装的 Chromium/Chrome。"""
     configured = os.environ.get("MUSE2API_CHROMIUM", "").strip()
@@ -106,7 +117,8 @@ class Config:
     image_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_IMAGE_TIMEOUT", "240")))
     video_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_VIDEO_TIMEOUT", "600")))
     chat_timeout: int = field(default_factory=lambda: int(_env("MUSE2API_CHAT_TIMEOUT", "300")))
-    max_concurrency: int = field(default_factory=lambda: max(1, int(_env("MUSE2API_CONCURRENCY", "8"))))
+    max_concurrency: int = field(
+        default_factory=lambda: _parse_concurrency(_env("MUSE2API_CONCURRENCY", "auto")))
 
     # 参考图输入默认只允许调用方直接提供数据和公网 URL。
     # 仅可信单用户部署可显式设为 1 恢复服务器本地文件或私网抓取。
