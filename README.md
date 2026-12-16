@@ -272,6 +272,7 @@ print(img.data[0].url)
 | `MUSE2API_CHAT_TIMEOUT` | `300` | 对话流时限（秒） |
 | `MUSE2API_BATCH_MAX_COUNT` | `20` | 批量视频每个提示词的最大数量 |
 | `MUSE2API_BATCH_MAX_TASKS` | `200` | 单次批量视频请求的最大任务数 |
+| `MUSE2API_CARD_LOGIN_INTERVAL` | `10` | 卡密批量登录相邻账号之间的等待秒数 |
 | `MUSE2API_VIDEO_HEDGE` | `1` | 上游过载时是否启用双账号并行竞速（视频） |
 | `MUSE2API_QUOTA_ACTION_ID` | 内置 | 额度查询的 Next.js server action hash（muse.ai 发版变化时覆盖） |
 | `MUSE2API_REF_IMAGE_LOCAL_FILES` | `0` | 是否允许 API 引用服务器本地图片路径 |

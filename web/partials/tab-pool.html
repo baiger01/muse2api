@@ -62,7 +62,7 @@
       <!-- 方式一：卡密批量登录 -->
       <div class="add-pane active" id="addPaneCard">
         <div class="hint">
-          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。自动完成密码 + TOTP 登录；导入成功后会自动触发一次账号测试。
+          每行一个成品号卡密，格式 <code>邮箱----密码----2FA密钥</code>。自动完成密码 + TOTP 登录；相邻账号之间自动间隔 10 秒，避免连续登录触发风控；导入成功后会自动触发一次账号测试。
         </div>
         <div class="add-acc-cookie">
           <label>卡密列表（每行：邮箱----密码----2FA密钥）</label>

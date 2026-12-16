@@ -310,6 +310,16 @@ async function cardImport(){
       else { fail++; logLine(`  ✗ 失败: ${item.error || '未知错误'}`); }
     } catch (e) { fail++; logLine(`  ✗ 失败: ${e.message}`); }
     loadPool();
+    if (i < lines.length - 1) {
+      const waitSec = 10;
+      for (let s = waitSec; s > 0; s--) {
+        prog.textContent = prog.textContent.replace(/\n?⏳ 等待 \d+ 秒后继续下一个账号…\n?$/, '');
+        logLine(`  ⏳ 等待 ${s} 秒后继续下一个账号…`);
+        await new Promise(r => setTimeout(r, 1000));
+      }
+      prog.textContent = prog.textContent.replace(/\n?⏳ 等待 \d+ 秒后继续下一个账号…\n?$/, '\n');
+      prog.scrollTop = prog.scrollHeight;
+    }
   }
   logLine(`\n完成：成功 ${ok} / 失败 ${fail} / 共 ${lines.length}`);
   toast(`批量登录完成：成功 ${ok}，跳过 ${skipped}，失败 ${fail}`, (ok + skipped) ? 'ok' : 'warn');

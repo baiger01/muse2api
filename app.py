@@ -99,6 +99,8 @@ VIDEO_HEDGE_LEASE_TIMEOUT = max(0.1, float(os.environ.get("MUSE2API_VIDEO_HEDGE_
 # 批量视频接口（多条提示词 × 每条 N 个视频）的单条数量上限与单批任务总数上限
 BATCH_MAX_COUNT = max(1, int(os.environ.get("MUSE2API_BATCH_MAX_COUNT", "20")))
 BATCH_MAX_TASKS = max(1, int(os.environ.get("MUSE2API_BATCH_MAX_TASKS", "200")))
+# 卡密批量登录时相邻账号之间的等待秒数（避免连续登录触发上游风控 / checkpoint）
+CARD_LOGIN_INTERVAL = max(0.0, float(os.environ.get("MUSE2API_CARD_LOGIN_INTERVAL", "10")))
 _OVERLOAD_LOCK = threading.Lock()
 _last_overload = 0.0
 
@@ -3114,7 +3116,10 @@ def card_import(req: CardImportRequest, _=Depends(auth)):
     if not lines:
         raise HTTPException(400, "没有可导入的卡密行")
     results = []
-    for line in lines:
+    for idx, line in enumerate(lines):
+        if idx > 0 and CARD_LOGIN_INTERVAL > 0:
+            log.info("卡密批量登录：等待 %.1f 秒后继续下一个账号", CARD_LOGIN_INTERVAL)
+            time.sleep(CARD_LOGIN_INTERVAL)
         parts = [p.strip() for p in line.split("----")]
         if len(parts) < 3:
             results.append({"line": line[:60], "ok": False, "error": "格式应为 邮箱----密码----2FA密钥"})
