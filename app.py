@@ -400,7 +400,7 @@ def resolve_model(name: str | None, default: str = "muse-image") -> str:
 # ------------------------- 鉴权 -------------------------
 def auth(authorization: str | None = Header(default=None),
          x_api_key: str | None = Header(default=None, alias="x-api-key")):
-    if not CFG.api_key:
+    if CFG.auth_disabled or not CFG.api_key:
         return True
     token = ""
     if x_api_key and x_api_key.strip():
@@ -530,6 +530,10 @@ def safe_chat_stream(cookies: dict, prompt: str, expires: dict | None,
                             cur_exp = refreshed.get("cookies_exp")
                     if stop_event.is_set():
                         return
+                    if cur_id:
+                        acc_row = store.get_account(cur_id) or {}
+                        log.info("【对话】使用账号 %s (%s)%s", acc_row.get("label") or cur_id, cur_id,
+                                 f" · 第 {attempt + 1} 次尝试" if attempt else "")
                     engine.start()
                     for chunk in engine.chat_stream(
                         cur_cookies, prompt, cur_exp, timeout,
@@ -1525,6 +1529,9 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
                 if not alt or (old_id and alt["id"] == old_id and not busy):
                     break
             _generation_callback(on_account, cur_acc["id"], attempt + 1)
+            log.info("【生成】%s 使用账号 %s (%s)%s", kind,
+                     cur_acc.get("label") or cur_acc["id"], cur_acc["id"],
+                     f" · 第 {attempt + 1} 次尝试" if attempt else "")
             try:
                 _bind_account_proxy(cur_acc)
                 refreshed = _renew_and_persist(cur_acc["id"], wake_vm=True, force=(attempt > 0))
@@ -3255,6 +3262,8 @@ async def test_account(aid: str, _=Depends(auth)):
             try:
                 engine.start()
                 engine.refresh(acc["cookies"], acc.get("cookies_exp"), account_id=aid)
+                if acc.get("checkpoint_url"):
+                    store.update_account(aid, checkpoint_url="", checkpoint_at=0)
                 synced = _sync_cookies(aid)
                 quota = None
                 quota_error = None
@@ -3274,8 +3283,19 @@ async def test_account(aid: str, _=Depends(auth)):
                         "synced": synced, "quota": quota,
                         "quota_error": quota_error}
             except MuseAuthError as exc:
+                store.update_account(aid, checkpoint_url="", checkpoint_at=0)
                 store.mark(aid, False, str(exc)[:200])
                 return {"ok": False, "message": str(exc)[:200]}
+            except MuseSessionUnavailable as exc:
+                cp = str(getattr(exc, "checkpoint_url", "") or "")
+                msg = str(exc)[:300]
+                if cp:
+                    store.update_account(aid, checkpoint_url=cp, checkpoint_at=int(time.time()), ok=None)
+                    store.touch_keepalive(aid, None, f"待人工验证（Meta 安全验证）: {msg[:200]}")
+                    return {"ok": False, "message": msg, "checkpoint_url": cp,
+                            "needs_manual_verification": True}
+                store.touch_keepalive(aid, None, f"测试未确认（保留账号状态）: {msg[:200]}")
+                return {"ok": False, "message": msg}
             except Exception as exc:  # noqa: BLE001
                 store.touch_keepalive(aid, None, f"测试未确认（保留账号状态）: {str(exc)[:200]}")
                 return {"ok": False, "message": str(exc)[:200]}
@@ -4111,12 +4131,14 @@ async def _startup():
             store.update_task(task["id"], status="failed", error="服务重启中断了任务，请重新提交")
     if _seed_overload_from_tasks(store.list_tasks(200)):
         log.warning("【并行生成】最近的任务遇到过 muse.ai 过载，视频将先按并行模式生成")
-    if not CFG.api_key:
+    if not CFG.api_key and not CFG.auth_disabled:
         import secrets
         new_key = "m2a_" + secrets.token_hex(24)
         CFG.api_key = new_key
         _persist_env("MUSE2API_KEY", new_key)
         log.info("🔑 未检测到 MUSE2API_KEY，已自动生成初始密钥: %s", new_key)
+    elif CFG.auth_disabled:
+        log.info("🔓 已通过 MUSE2API_AUTH_DISABLED 关闭 API Key 校验（请仅监听本机 / 可信网络）")
     asyncio.create_task(_keepalive_loop())
 
 

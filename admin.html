@@ -728,19 +728,6 @@
     </div>
   </div>
 
-  <div class="banner" id="authBanner">
-    <span class="ic">🔑</span>
-    <div data-i18n="auth-banner">
-      <b>需要先填入 API Key，页面才能读到数据</b><br>
-      <span style="color:var(--muted)">
-        API Key 是这个服务自己的「访问密码」，用来防止别人白用你的 Muse 账号额度。
-        它<b style="color:var(--text)">不是</b> Muse 的账号密码，是部署时自动生成的一串随机字符（以 <code>m2a_</code> 开头）。<br>
-        把它粘贴到右上角的输入框，点「保存」即可 —— 浏览器会记住，下次不用再输。
-      </span>
-    </div>
-  </div>
-
-
   <!-- ==================== 账号池 ==================== -->
   <section class="tab active" id="tab-pool">
     <div class="page-head">
@@ -789,6 +776,15 @@
         </div>
         <div class="stat-body"><div class="k">媒体文件</div><div class="v" id="sMedia">0</div></div>
       </div>
+    </div>
+
+    <div class="card" id="manualVerifyCard" style="display:none">
+      <h3>
+        <svg class="h-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        待人工验证 <span class="tag" id="manualVerifyCount">0</span>
+      </h3>
+      <div class="hint">以下账号登录成功，但 Muse 要求先在浏览器里完成 Meta 安全验证（checkpoint）后才会分配工作区。去链接验证完成后，点「重新测试」即可移出列表并恢复可用。</div>
+      <div id="manualVerifyList"></div>
     </div>
 
     <div class="card">
@@ -1491,6 +1487,10 @@ function setLang(v){
 }
 /* 整句：中文 → 英文 */
 const I18N_EN = {
+  "待人工验证": "Manual verification needed",
+  "打开验证链接": "Open verification link",
+  "复制链接": "Copy link",
+  "重新测试": "Test again",
   "账号导入": "Import Accounts",
   "引擎": "Engine",
   "OpenAI 兼容 API · 账号池控制台": "OpenAI-compatible API · Account Pool Console",
@@ -1963,7 +1963,6 @@ const I18N_EN = {
 const I18N_EN_HTML = {
   "extension-upgrade-notice": "<b>Important: manually upgrade the extension to 1.0.3</b><br>Updating the service does not update unpacked extensions. Replace files in the original folder and click Reload at <code>chrome://extensions</code> or <code>edge://extensions</code>, separately for each browser profile.<br><a href=\"/admin/extension\">Download extension 1.0.3</a>; upgrade the userscript to 1.1.2.",
   "repo-status-desc": "Comparing your local version with the latest version in the official GitHub repository… (online upgrades keep your <code>.env</code> keys and the <code>data/</code> Account Pool and media data)",
-  "auth-banner": "\n      <b>Enter your API Key first so the page can load data</b><br>\n      <span style=\"color:var(--muted)\">\n        The API Key is this service's own \"access password\". It stops other people from using your Muse account quota.\n        It is <b style=\"color:var(--text)\">not</b> your Muse password. It is a random string generated at deploy time (it starts with <code>m2a_</code>).<br>\n        Paste it into the box at the top right and click \"Save\". Your browser remembers it, so you won't need to enter it again.\n      </span>\n    ",
   "model-names-hint": "\n        Model names: <code>muse-spark</code> (chat/code), <code>muse-image</code> (images), <code>muse-video</code> (videos).\n        See the \"Integration Docs\" tab for full examples.\n      ",
   "add-account-hint": "\n        Copy the <b>muse.ai</b> cookie string from your browser and paste it here. Required cookies:\n        <code>hatch_sess</code>. <code>hatch_vml</code> is an optional workspace token and does not block import.\n        For batch import, put one account per line in the format <code>label | cookie string</code> (label is optional).\n      ",
   "keepalive-hint": "The system runs <b>a dual-layer silent keep-alive every 15 minutes (48h VM lease + One-Tap 30d/90d auto session renewal)</b> and <b>fair multi-account rotation (LRU)</b>. \"Test\" validates the session through the protocol API <code>/api/session</code> and refreshes quota.",
@@ -2168,12 +2167,11 @@ let KEY = localStorage.getItem(KEY_STORE) || new URLSearchParams(location.search
 $('key').value = KEY;
 $('dBase').textContent = location.origin + '/v1';
 
-/* 登录状态：控制提示条和 Key 输入框高亮 */
+/* 登录状态：控制 Key 输入框高亮 */
 let authOK = null;
 function setAuth(ok){
   if (authOK === ok) return;
   authOK = ok;
-  $('authBanner').classList.toggle('show', !ok);
   $('keyBox').classList.toggle('ok', ok);
   $('keyBox').classList.toggle('miss', !ok);
   $('keyLbl').textContent = ok ? '✓ 已登录' : 'API Key 必填';
@@ -2508,13 +2506,36 @@ async function loadPool(){
       bar.style.display = 'none';
     }
 
+    const verifyAccs = accounts.filter(a => a.checkpoint_url);
+    const vCard = $('manualVerifyCard'), vList = $('manualVerifyList'), vCount = $('manualVerifyCount');
+    if (vCard && vList) {
+      if (verifyAccs.length) {
+        if (vCount) vCount.textContent = verifyAccs.length;
+        vList.innerHTML = verifyAccs.map(a => {
+          const url = esc(a.checkpoint_url);
+          const when = a.checkpoint_at ? ` · ${esc(fmtTime(a.checkpoint_at))}` : '';
+          return `<div class="mv-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--line)">
+            <div style="min-width:190px;flex:1"><b>${esc(a.label)}</b><div class="mono" style="margin-top:2px">${esc(a.id)}${when}</div></div>
+            <a class="btnlike ghostlike" style="padding:6px 12px;font-size:12.5px" href="${url}" target="_blank" rel="noopener">打开验证链接 ↗</a>
+            <button class="ghost mini" type="button" data-url="${url}" onclick="copyText(this.dataset.url)">复制链接</button>
+            <button class="secondary mini" type="button" onclick="testAcc('${a.id}')">重新测试</button>
+          </div>`;
+        }).join('');
+        vCard.style.display = '';
+      } else {
+        vCard.style.display = 'none';
+        vList.innerHTML = '';
+      }
+    }
+
     if (!accounts.length){
       $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。点击上方「添加账号」，用卡密批量登录 / 邮箱验证码 / Cookie 导入添加一个</td></tr>';
       return;
     }
     $('poolBody').innerHTML = accounts.map(a => {
       const ok = a.ok;
-      const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
+      const badge = a.checkpoint_url ? `<a class="badge warn" href="${esc(a.checkpoint_url)}" target="_blank" rel="noopener" title="点击打开 Meta 安全验证链接">待人工验证 ↗</a>`
+                  : !a.enabled ? '<span class="badge mute">已禁用</span>'
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
                   : ok === false ? '<span class="badge bad">● 异常</span>'
                   : '<span class="badge warn">○ 未检测</span>';

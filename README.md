@@ -264,6 +264,7 @@ print(img.data[0].url)
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `MUSE2API_KEY` | 首次启动自动生成 | 管理与 API 鉴权密钥（建议 `m2a_` 开头） |
+| `MUSE2API_AUTH_DISABLED` | `0` | 设为 `1` 关闭 API Key 校验（仅建议本机 127.0.0.1 使用） |
 | `MUSE2API_HOST` / `MUSE2API_PORT` | `0.0.0.0` / `18610` | 监听地址与端口 |
 | `MUSE2API_PUBLIC_BASE` | 空 | 对外公开地址（拼接媒体 URL） |
 | `MUSE2API_CONCURRENCY` | `2` | 全局最大并发生成任务数 |

@@ -206,7 +206,9 @@ class ProtoEngine(MuseEngine):
             msg = "该账号需要先在网页完成 Meta 安全验证 (checkpointRequired)"
             if checkpoint_url:
                 msg += f"：{checkpoint_url}"
-            raise MuseSessionUnavailable(msg + "；完成后点击「测试」重试")
+            err = MuseSessionUnavailable(msg + "；完成后点击「测试」重试")
+            err.checkpoint_url = checkpoint_url
+            raise err
         raise MuseSessionUnavailable(
             f"muse 会话未分配工作区 (status={status or 'unknown'}, lease-vm "
             f"{lease_status if lease_status is not None else lease_err}: {lease_detail[:100]})")

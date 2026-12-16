@@ -88,6 +88,10 @@ class Config:
 
     # 鉴权
     api_key: str = field(default_factory=lambda: _env("MUSE2API_KEY", ""))
+    # 显式关闭 API Key 校验（本机单用户使用时可设为 1；请只监听 127.0.0.1）
+    auth_disabled: bool = field(
+        default_factory=lambda: _env("MUSE2API_AUTH_DISABLED", "0").strip().lower()
+        in ("1", "true", "yes", "on"))
 
     # 对外地址（管理页面显示「接入地址」用；留空则页面用当前域名兜底）
     public_base: str = field(

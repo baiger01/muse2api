@@ -5,12 +5,11 @@ let KEY = localStorage.getItem(KEY_STORE) || new URLSearchParams(location.search
 $('key').value = KEY;
 $('dBase').textContent = location.origin + '/v1';
 
-/* 登录状态：控制提示条和 Key 输入框高亮 */
+/* 登录状态：控制 Key 输入框高亮 */
 let authOK = null;
 function setAuth(ok){
   if (authOK === ok) return;
   authOK = ok;
-  $('authBanner').classList.toggle('show', !ok);
   $('keyBox').classList.toggle('ok', ok);
   $('keyBox').classList.toggle('miss', !ok);
   $('keyLbl').textContent = ok ? '✓ 已登录' : 'API Key 必填';

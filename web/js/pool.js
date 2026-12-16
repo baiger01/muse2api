@@ -110,13 +110,36 @@ async function loadPool(){
       bar.style.display = 'none';
     }
 
+    const verifyAccs = accounts.filter(a => a.checkpoint_url);
+    const vCard = $('manualVerifyCard'), vList = $('manualVerifyList'), vCount = $('manualVerifyCount');
+    if (vCard && vList) {
+      if (verifyAccs.length) {
+        if (vCount) vCount.textContent = verifyAccs.length;
+        vList.innerHTML = verifyAccs.map(a => {
+          const url = esc(a.checkpoint_url);
+          const when = a.checkpoint_at ? ` · ${esc(fmtTime(a.checkpoint_at))}` : '';
+          return `<div class="mv-row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--line)">
+            <div style="min-width:190px;flex:1"><b>${esc(a.label)}</b><div class="mono" style="margin-top:2px">${esc(a.id)}${when}</div></div>
+            <a class="btnlike ghostlike" style="padding:6px 12px;font-size:12.5px" href="${url}" target="_blank" rel="noopener">打开验证链接 ↗</a>
+            <button class="ghost mini" type="button" data-url="${url}" onclick="copyText(this.dataset.url)">复制链接</button>
+            <button class="secondary mini" type="button" onclick="testAcc('${a.id}')">重新测试</button>
+          </div>`;
+        }).join('');
+        vCard.style.display = '';
+      } else {
+        vCard.style.display = 'none';
+        vList.innerHTML = '';
+      }
+    }
+
     if (!accounts.length){
       $('poolBody').innerHTML = '<tr><td colspan="10" class="empty">还没有账号。点击上方「添加账号」，用卡密批量登录 / 邮箱验证码 / Cookie 导入添加一个</td></tr>';
       return;
     }
     $('poolBody').innerHTML = accounts.map(a => {
       const ok = a.ok;
-      const badge = !a.enabled ? '<span class="badge mute">已禁用</span>'
+      const badge = a.checkpoint_url ? `<a class="badge warn" href="${esc(a.checkpoint_url)}" target="_blank" rel="noopener" title="点击打开 Meta 安全验证链接">待人工验证 ↗</a>`
+                  : !a.enabled ? '<span class="badge mute">已禁用</span>'
                   : ok === true  ? '<span class="badge ok">● 可用</span>'
                   : ok === false ? '<span class="badge bad">● 异常</span>'
                   : '<span class="badge warn">○ 未检测</span>';
