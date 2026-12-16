@@ -145,14 +145,10 @@ class ProtoEngine(MuseEngine):
     def ensure_page(self, cookies, expires=None, account_id=None):
         pass
 
-    def refresh(self, cookies, expires=None, account_id=None):
-        """真实校验会话（/api/session），供 /admin/accounts/{id}/test 与导入后自动测试使用。"""
-        proxy = self._account_proxy(account_id)
-        hdrs = self._session_headers(cookies)
+    def _session_json(self, hdrs: dict, po: dict, proxy) -> dict:
         try:
-            with request_proxy_context(proxy) as po:
-                r = requests.get("https://muse.ai/api/session", headers=hdrs,
-                                 timeout=15, allow_redirects=False, **po)
+            r = requests.get("https://muse.ai/api/session", headers=hdrs,
+                             timeout=15, allow_redirects=False, **po)
         except requests.RequestException as exc:
             if proxy:
                 raise MuseProxyError(f"账号代理请求失败 ({type(exc).__name__})") from None
@@ -165,8 +161,62 @@ class ProtoEngine(MuseEngine):
             sj = r.json() or {}
         except ValueError:
             raise MuseGenerationError("/api/session 返回非 JSON") from None
-        if not sj.get("vm_id"):
-            raise MuseSessionUnavailable("muse 会话未分配工作区 (no vm_id)")
+        if not isinstance(sj, dict):
+            raise MuseGenerationError("/api/session 返回非 JSON 对象")
+        return sj
+
+    def _ensure_workspace(self, sj: dict, hdrs: dict, po: dict, proxy) -> dict:
+        """Ensure the account has a workspace VM.
+
+        A freshly logged-in account may have a valid session but no workspace yet
+        (/api/session -> {"status":"unavailable","vm_resolution_issue":...}).  Call
+        lease-vm like the web app; if Meta requires a security checkpoint, surface
+        its URL instead of the cryptic "no vm_id".
+        """
+        if sj.get("vm_id"):
+            return sj
+        status = sj.get("status")
+        lease_status = None
+        lease_detail = ""
+        checkpoint_url = ""
+        lease_err = ""
+        try:
+            r = requests.post("https://muse.ai/api/hatch/lease-vm",
+                              headers={**hdrs, "Content-Type": "application/json"},
+                              json={"vmType": "hatch_vm"}, timeout=30,
+                              allow_redirects=False, **po)
+            lease_status = r.status_code
+            try:
+                lj = r.json() or {}
+            except ValueError:
+                lj = {}
+            if isinstance(lj, dict):
+                checkpoint_url = str(lj.get("checkpoint_url") or "")
+                lease_detail = str(lj.get("detail") or lj.get("type") or "")
+            elif r.text:
+                lease_detail = r.text[:120]
+        except requests.RequestException as exc:
+            lease_err = type(exc).__name__
+            lease_detail = lease_err
+        if lease_status in (200, 201, 202):
+            sj = self._session_json(hdrs, po, proxy)
+            if sj.get("vm_id"):
+                return sj
+        if checkpoint_url or lease_status == 403:
+            msg = "该账号需要先在网页完成 Meta 安全验证 (checkpointRequired)"
+            if checkpoint_url:
+                msg += f"：{checkpoint_url}"
+            raise MuseSessionUnavailable(msg + "；完成后点击「测试」重试")
+        raise MuseSessionUnavailable(
+            f"muse 会话未分配工作区 (status={status or 'unknown'}, lease-vm "
+            f"{lease_status if lease_status is not None else lease_err}: {lease_detail[:100]})")
+
+    def refresh(self, cookies, expires=None, account_id=None):
+        """真实校验会话（/api/session），供 /admin/accounts/{id}/test 与导入后自动测试使用。"""
+        proxy = self._account_proxy(account_id)
+        hdrs = self._session_headers(cookies)
+        with request_proxy_context(proxy) as po:
+            sj = self._ensure_workspace(self._session_json(hdrs, po, proxy), hdrs, po, proxy)
         if str(sj.get("vm_state") or "").upper() == "DISABLED":
             raise MuseGenerationError("muse 工作区已被禁用 (vm_state=DISABLED)")
         return sj
@@ -239,25 +289,9 @@ class ProtoEngine(MuseEngine):
         proxy = self._account_proxy(account_id)
         hdrs = self._session_headers(cookies)
         with request_proxy_context(proxy) as po:
-            try:
-                r = requests.get("https://muse.ai/api/session", headers=hdrs, timeout=15,
-                                 allow_redirects=False, **po)
-            except requests.RequestException as exc:
-                if proxy:
-                    raise MuseProxyError(f"账号代理请求失败 ({type(exc).__name__})") from None
-                raise MuseGenerationError(f"/api/session 网络请求失败 ({type(exc).__name__})") from None
-            if r.status_code == 401:
-                raise MuseAuthError("会话认证失败 (/api/session HTTP 401)，请在官网确认登录后重新导入 cookie")
-            if r.status_code != 200:
-                raise MuseGenerationError(f"/api/session HTTP {r.status_code}")
-            try:
-                sj = r.json()
-            except ValueError:
-                raise MuseGenerationError("/api/session 返回非 JSON") from None
+            sj = self._ensure_workspace(self._session_json(hdrs, po, proxy), hdrs, po, proxy)
             vm_id = sj.get("vm_id")
             endpoint = sj.get("endpoint_url") or ""
-            if not vm_id:
-                raise MuseSessionUnavailable("muse 会话未分配工作区 (no vm_id)")
             if str(sj.get("vm_state") or "").upper() == "DISABLED":
                 raise MuseGenerationError("muse 工作区已被禁用 (vm_state=DISABLED)")
             # The gateway only accepts a websocket once the workspace VM has been
