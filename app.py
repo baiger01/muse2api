@@ -3888,7 +3888,7 @@ TRACKED_REPO_PATHS = [
     "generation_timing.py", "thumbnails.py", "GENERATION_QUEUE.md", "VERSION_REPORTING.md",
     "admin.html", "README.md", "version.json", "requirements.txt",
     "Dockerfile", "docker-compose.yml", ".env.example", ".gitignore",
-    "LICENSE", "extension", "deploy", "tools", "web",
+    "LICENSE", "extension", "deploy", "tools", "web", "docs",
 ]
 _UPDATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
@@ -3953,6 +3953,37 @@ def _ensure_git_repo(token: str = ""):
     _git(["config", "user.email", f"{owner}@users.noreply.github.com"])
 
 
+def _resolve_remote_commit_fallback() -> dict:
+    """Resolve latest remote commit without GitHub API (which is rate-limited
+    for anonymous deployments): git ls-remote first, then the commits atom feed."""
+    from urllib.parse import quote
+    try:
+        res = _git(["ls-remote", REPO_URL, f"refs/heads/{REPO_REF}"], timeout=20)
+        if res.returncode == 0 and (res.stdout or "").strip():
+            sha = res.stdout.strip().splitlines()[0].split()[0]
+            if re.fullmatch(r"[0-9a-f]{40}", sha):
+                return {"sha": sha, "message": "", "date": ""}
+    except Exception:
+        pass
+    try:
+        import requests
+        r = requests.get(f"{REPO_URL}/commits/{quote(REPO_REF, safe='')}.atom",
+                         timeout=12, headers={"User-Agent": "muse2api-updater"})
+        if r.status_code == 200:
+            text = r.text or ""
+            m = re.search(r"<entry>.*?<id>[^<]*Commit/([0-9a-f]{40})</id>.*?</entry>", text, re.S)
+            if m:
+                entry = m.group(0)
+                tm = re.search(r"<title>\s*(.*?)\s*</title>", entry, re.S)
+                dm = re.search(r"<updated>\s*(.*?)\s*</updated>", entry, re.S)
+                msg = re.sub(r"<[^>]+>", " ", tm.group(1)).strip() if tm else ""
+                return {"sha": m.group(1), "message": msg.splitlines()[0] if msg else "",
+                        "date": dm.group(1).strip() if dm else ""}
+    except Exception:
+        pass
+    return {}
+
+
 def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict:
     """A check is read-only. Report installed files and remote state separately."""
     now = time.time()
@@ -3985,7 +4016,7 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
     try:
         response = requests.get(
             f"https://api.github.com/repos/{REPO_SLUG}/commits",
-            params={"sha": REPO_REF, "per_page": 5}, headers=headers, timeout=6)
+            params={"sha": REPO_REF, "per_page": 5}, headers=headers, timeout=10)
         response.raise_for_status()
         raw_commits = response.json()
         remote_commit = raw_commits[0]["sha"] if raw_commits else ""
@@ -3998,17 +4029,39 @@ def _check_update_sync(force: bool = False, _auto_upgrade: bool = False) -> dict
             remote_sha, remote_msg, remote_time = (commits[0][k] for k in ("sha", "message", "date"))
     except Exception:
         errors.append("远端提交读取失败")
+    if not remote_commit:
+        fb = _resolve_remote_commit_fallback()
+        if fb.get("sha"):
+            remote_commit = fb["sha"]
+            remote_sha = remote_commit[:7]
+            remote_msg = fb.get("message") or remote_msg
+            remote_time = fb.get("date") or remote_time
+            if not commits:
+                commits = [{"sha": remote_sha, "message": remote_msg or "(latest commit)",
+                            "date": remote_time, "url": f"{REPO_URL}/commit/{remote_commit}"}]
+            if "远端提交读取失败" in errors:
+                errors.remove("远端提交读取失败")
     # Pin release notes and version to the same commit as the reported remote SHA.
-    try:
-        response = requests.get(
-            f"https://raw.githubusercontent.com/{REPO_SLUG}/{quote(remote_commit or REPO_REF, safe='')}/version.json",
-            timeout=6)
-        response.raise_for_status()
-        remote = response.json()
-        remote_version = str(remote.get("version") or "")
-        highlights = list(remote.get("highlights") or [])
-        highlights_en = list(remote.get("highlights_en") or [])
-    except Exception:
+    version_commit = quote(remote_commit or REPO_REF, safe="")
+    version_urls = [
+        f"https://raw.githubusercontent.com/{REPO_SLUG}/{version_commit}/version.json",
+        f"https://github.com/{REPO_SLUG}/raw/{version_commit}/version.json",
+    ]
+    version_errors = []
+    for url in version_urls:
+        try:
+            response = requests.get(url, timeout=12, headers={"User-Agent": "muse2api-updater"})
+            response.raise_for_status()
+            remote = response.json()
+            if isinstance(remote, dict) and remote.get("version"):
+                remote_version = str(remote.get("version") or "")
+                highlights = list(remote.get("highlights") or [])
+                highlights_en = list(remote.get("highlights_en") or [])
+                break
+            version_errors.append("bad json")
+        except Exception as exc:  # noqa: BLE001
+            version_errors.append(type(exc).__name__)
+    if not remote_version:
         errors.append("远端版本文件读取失败")
     verified = bool(local_sha and remote_sha and remote_version)
 
@@ -4050,14 +4103,16 @@ def _upgrade_from_github_sync() -> dict:
     import tarfile
     target = _check_update_sync(force=True, _auto_upgrade=False).get("remote_commit", "")
     if not re.fullmatch(r"[0-9a-f]{40}", target):
+        fb = _resolve_remote_commit_fallback()
+        target = fb.get("sha", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", target):
         raise HTTPException(502, "无法确认远端目标提交，未执行更新")
     upgraded_via = ""
     try:
         _ensure_git_repo(_read_env_key("GITHUB_TOKEN"))
         for command in (["fetch", "origin", REPO_REF],
-                        ["checkout", "-f", target, "--", "."],
-                        ["reset", "--mixed", target]):
-            result = _git(command, timeout=45)
+                        ["reset", "--hard", target]):
+            result = _git(command, timeout=60)
             result.check_returncode()
         upgraded_via = "git"
     except Exception as exc:
@@ -4101,6 +4156,37 @@ async def admin_check_update(force: bool = False):
     return await asyncio.to_thread(_check_update_sync, force)
 
 
+def _spawn_restart_launcher():
+    """Spawn a detached helper that waits for our port to be released, then starts
+    a fresh uvicorn process (so the service actually comes back after os._exit)."""
+    import subprocess
+    import sys
+    host = str(getattr(CFG, "host", "127.0.0.1") or "127.0.0.1")
+    port = int(getattr(CFG, "port", 18610) or 18610)
+    check_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    launcher = (
+        "import socket,subprocess,sys,time,os\n"
+        "port=int(sys.argv[1]); host=sys.argv[2]; check_host=sys.argv[3]; cwd=sys.argv[4]\n"
+        "time.sleep(0.4)\n"
+        "deadline=time.time()+25\n"
+        "while time.time()<deadline:\n"
+        "    s=socket.socket(); err=s.connect_ex((check_host,port)); s.close()\n"
+        "    if err!=0: break\n"
+        "    time.sleep(0.25)\n"
+        "os.makedirs(os.path.join(cwd,'data'), exist_ok=True)\n"
+        "log=open(os.path.join(cwd,'data','server.log'),'ab', buffering=0)\n"
+        "subprocess.call([sys.executable,'-m','uvicorn','app:app','--host',host,'--port',str(port)],"
+        " cwd=cwd, stdout=log, stderr=log)\n"
+    )
+    kwargs = dict(cwd=BASE_DIR, stdin=subprocess.DEVNULL, close_fds=True)
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen([sys.executable, "-c", launcher, str(port), host, check_host, BASE_DIR],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
+
+
 @app.post("/admin/update/upgrade")
 @app.post("/admin/repo/pull")
 async def admin_upgrade_now(payload: dict = Body(default={}), _=Depends(auth)):
@@ -4108,8 +4194,13 @@ async def admin_upgrade_now(payload: dict = Body(default={}), _=Depends(auth)):
     res = await asyncio.to_thread(_upgrade_from_github_sync)
     restart = payload.get("restart", True) if isinstance(payload, dict) else True
     if restart:
+        try:
+            _spawn_restart_launcher()
+        except Exception as exc:  # noqa: BLE001
+            log.error("启动重启助手失败: %s", exc)
+
         def _delayed_restart():
-            time.sleep(0.5)
+            time.sleep(0.8)
             try:
                 engine.stop()
             except Exception:
