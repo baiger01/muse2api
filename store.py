@@ -237,7 +237,9 @@ class Store:
         """选择可用账号：优先复用当前已预热的健康账号（减少切号重连耗时），每满 15 次或遇错自动轮转。
         exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用的账号）。"""
         with _LOCK:
-            live = [a for a in self.accounts if a.get("enabled", True) and a.get("cookies")]
+            # 等待人工完成 Meta 安全验证的账号（checkpoint_url）暂不参与生成/对话调度
+            live = [a for a in self.accounts
+                    if a.get("enabled", True) and a.get("cookies") and not a.get("checkpoint_url")]
             if not live:
                 return None
             blocked = set(exclude_ids or [])

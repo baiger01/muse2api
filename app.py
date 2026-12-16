@@ -280,7 +280,8 @@ class AccountPoolManager:
 def _available_account_concurrency() -> int:
     """auto 并发上限：与当前可用的已启用账号数一致（每账号同时只跑一个任务）。"""
     try:
-        n = sum(1 for a in store.accounts if a.get("enabled", True) and a.get("cookies"))
+        n = sum(1 for a in store.accounts
+                if a.get("enabled", True) and a.get("cookies") and not a.get("checkpoint_url"))
     except Exception:
         n = 0
     return max(1, n)
@@ -1612,6 +1613,12 @@ def _record_generation_failure(cur_acc: dict, exc: Exception) -> Exception:
         return exc
     if isinstance(exc, MuseProxyError):
         store.touch_keepalive(cur_acc["id"], None, f"代理异常: {str(exc)[:160]}")
+        engine.close_current_page()
+        return exc
+    cp = str(getattr(exc, "checkpoint_url", "") or "")
+    if cp:
+        store.update_account(cur_acc["id"], checkpoint_url=cp, checkpoint_at=int(time.time()), ok=None)
+        store.touch_keepalive(cur_acc["id"], None, f"待人工验证（Meta 安全验证）: {str(exc)[:200]}")
         engine.close_current_page()
         return exc
     if isinstance(exc, MuseGenerationError):
